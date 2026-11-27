@@ -1,0 +1,6 @@
+- [ ] Replace the starter home with the AMBLAZE visual system and working storefront navigation.
+- [ ] Verify the nine seller listings; map verified product details and originals, or provide an honest upload path where blocked.
+- [ ] Build requested shop, product, cart, checkout, support, account, and admin experiences.
+- [ ] Connect Cloud persistence, authentication, and owner/admin safeguards without a payment gateway.
+- [ ] Test core flows and preview layouts on mobile and desktop; resolve observed issues.
+- Account decision: use authentication accounts without a separate profiles table; keep any saved delivery-address records in their own table.
