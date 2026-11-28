@@ -4,11 +4,16 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   IndianRupee,
+  KeyRound,
+  Lock,
+  LogOut,
   Megaphone,
   Package,
   Plus,
   RefreshCw,
+  ShieldCheck,
   ShoppingBag,
+  Smartphone,
   Sparkles,
   Tag,
   Trash2,
@@ -24,22 +29,22 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database, Tables } from "@/integrations/supabase/types";
 import { formatPrice, settingText } from "@/lib/catalog";
-import { useAuth } from "@/components/storefront/app-context";
 import type { PromotionalBanner } from "@/components/storefront/top-banner-slider";
 
 export const Route = createFileRoute("/admin/")({
   head: () => ({
     meta: [
-      { title: "AMBLAZE" },
+      { title: "AMBLAZE | Admin Vault" },
       { name: "robots", content: "noindex, nofollow" },
     ],
   }),
-  component: AdminDashboardPage,
+  component: AdminVaultRoute,
 });
 
 type OrderStatus = Database["public"]["Enums"]["order_status"];
 type DiscountType = Database["public"]["Enums"]["discount_type"];
 type StockFilter = "all" | "in-stock" | "low-stock" | "out-of-stock";
+type VaultStage = "credentials" | "mfa-enroll" | "mfa-verify" | "locked" | "unlocked";
 
 const ORDER_STATUSES: readonly OrderStatus[] = [
   "placed",
@@ -54,6 +59,18 @@ const BANNER_GRADIENT_PRESETS = [
   { label: "Hyper Orange", value: "from-[#080D19] via-[#1B1328] to-[#FF6538]/30" },
   { label: "Electric Cyan", value: "from-[#080D19] via-[#0F213D] to-[#4789FF]/30" },
 ] as const;
+
+interface LockoutRow {
+  is_locked: boolean;
+  failed_attempts: number;
+}
+
+interface SecurityRpcClient {
+  rpc: (
+    fn: "check_admin_lockout" | "record_admin_login_attempt",
+    args: Record<string, unknown>,
+  ) => Promise<{ data: LockoutRow[] | null; error: { message: string } | null }>;
+}
 
 interface BannersTableClient {
   from: (table: string) => {
@@ -73,55 +90,378 @@ interface BannersTableClient {
   };
 }
 
-function StealthNotFound() {
-  return (
-    <main className="flex min-h-[70vh] items-center justify-center bg-background px-4">
-      <div className="max-w-md text-center">
-        <h1 className="text-7xl font-bold text-[#080D19]">404</h1>
-        <h2 className="mt-4 text-xl font-semibold text-foreground">Page not found</h2>
-        <p className="mt-2 text-sm text-muted-foreground">
-          The page you&apos;re looking for doesn&apos;t exist or has been moved.
-        </p>
-        <div className="mt-6">
-          <Link
-            to="/"
-            className="inline-flex items-center justify-center rounded-full bg-[#FF6538] px-6 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#FF8A54]"
-          >
-            Go home
-          </Link>
+async function checkLockout(email: string): Promise<LockoutRow> {
+  const client = supabase as unknown as SecurityRpcClient;
+  const { data, error } = await client.rpc("check_admin_lockout", { _email: email });
+  if (error || !data || !data[0]) {
+    return { is_locked: false, failed_attempts: 0 };
+  }
+  return data[0];
+}
+
+async function recordAttempt(email: string, success: boolean): Promise<LockoutRow> {
+  const client = supabase as unknown as SecurityRpcClient;
+  const { data, error } = await client.rpc("record_admin_login_attempt", {
+    _email: email,
+    _success: success,
+  });
+  if (error || !data || !data[0]) {
+    return { is_locked: false, failed_attempts: 0 };
+  }
+  return data[0];
+}
+
+function AdminVaultRoute() {
+  // Always starts locked on every visit — storefront login never bypasses this gate
+  const [stage, setStage] = useState<VaultStage>("credentials");
+  const [adminEmail, setAdminEmail] = useState("");
+  const [adminPassword, setAdminPassword] = useState("");
+  const [attemptsLeft, setAttemptsLeft] = useState<number>(3);
+  const [authBusy, setAuthBusy] = useState(false);
+
+  // TOTP Authenticator state
+  const [factorId, setFactorId] = useState<string>("");
+  const [qrCodeSvg, setQrCodeSvg] = useState<string>("");
+  const [totpSecret, setTotpSecret] = useState<string>("");
+  const [totpCode, setTotpCode] = useState<string>("");
+
+  async function handleCredentialsSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const cleanedEmail = adminEmail.trim().toLocaleLowerCase();
+    if (!cleanedEmail || !adminPassword) {
+      toast.error("Enter both your admin email and password.");
+      return;
+    }
+
+    setAuthBusy(true);
+
+    // 1. Check server-side 3-strike lockout BEFORE attempting login
+    const lockState = await checkLockout(cleanedEmail);
+    if (lockState.is_locked) {
+      setAuthBusy(false);
+      setStage("locked");
+      return;
+    }
+
+    // 2. Always require fresh email + password sign-in
+    const { data: signInData, error: signInError } = await supabase.auth.signInWithPassword({
+      email: cleanedEmail,
+      password: adminPassword,
+    });
+
+    if (signInError || !signInData.user) {
+      const updated = await recordAttempt(cleanedEmail, false);
+      setAuthBusy(false);
+      setAdminPassword("");
+      if (updated.is_locked) {
+        setStage("locked");
+        toast.error("Account locked after 3 failed attempts. Manual database reset required.");
+      } else {
+        const remaining = Math.max(0, 3 - updated.failed_attempts);
+        setAttemptsLeft(remaining);
+        toast.error(`Invalid credentials. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.`);
+      }
+      return;
+    }
+
+    // 3. Verify server-side DB admin role via has_role RPC
+    const { data: roleOk, error: roleError } = await supabase.rpc("has_role", {
+      _role: "admin",
+      _user_id: signInData.user.id,
+    });
+
+    if (roleError || roleOk !== true) {
+      const updated = await recordAttempt(cleanedEmail, false);
+      setAuthBusy(false);
+      setAdminPassword("");
+      if (updated.is_locked) {
+        setStage("locked");
+        toast.error("Access locked after 3 failed attempts.");
+      } else {
+        const remaining = Math.max(0, 3 - updated.failed_attempts);
+        setAttemptsLeft(remaining);
+        toast.error(
+          `Not authorized as admin. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.`,
+        );
+      }
+      return;
+    }
+
+    // 4. Credentials + DB admin role valid -> Check Authenticator App (TOTP MFA) status
+    const { data: factorsData, error: factorsError } = await supabase.auth.mfa.listFactors();
+    if (factorsError) {
+      setAuthBusy(false);
+      toast.error(`Authenticator check failed: ${factorsError.message}`);
+      return;
+    }
+
+    const verifiedTotp = factorsData.totp.find((factor) => factor.status === "verified");
+    if (verifiedTotp) {
+      setFactorId(verifiedTotp.id);
+      setTotpCode("");
+      setAuthBusy(false);
+      setStage("mfa-verify");
+      return;
+    }
+
+    // First-time admin login: clean up any stale unverified TOTP factors, then enroll
+    const staleUnverified = factorsData.all.filter(
+      (factor) => factor.factor_type === "totp" && factor.status === "unverified",
+    );
+    for (const stale of staleUnverified) {
+      await supabase.auth.mfa.unenroll({ factorId: stale.id });
+    }
+
+    const { data: enrollData, error: enrollError } = await supabase.auth.mfa.enroll({
+      factorType: "totp",
+      friendlyName: "AMBLAZE Admin Authenticator",
+    });
+
+    setAuthBusy(false);
+    if (enrollError || !enrollData) {
+      toast.error(
+        `Could not start Authenticator setup: ${enrollError?.message ?? "Ensure TOTP MFA is enabled in Supabase Auth settings."}`,
+      );
+      return;
+    }
+
+    setFactorId(enrollData.id);
+    setQrCodeSvg(enrollData.totp.qr_code);
+    setTotpSecret(enrollData.totp.secret);
+    setTotpCode("");
+    setStage("mfa-enroll");
+  }
+
+  async function handleTotpVerify(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const code = totpCode.replace(/\s+/g, "");
+    if (!/^\d{6}$/.test(code)) {
+      toast.error("Enter the 6-digit code from your Authenticator app.");
+      return;
+    }
+
+    const cleanedEmail = adminEmail.trim().toLocaleLowerCase();
+    setAuthBusy(true);
+
+    const { error } = await supabase.auth.mfa.challengeAndVerify({
+      factorId,
+      code,
+    });
+
+    if (error) {
+      const updated = await recordAttempt(cleanedEmail, false);
+      setAuthBusy(false);
+      setTotpCode("");
+      if (updated.is_locked) {
+        setStage("locked");
+        toast.error("Admin account locked after 3 failed attempts. Manual SQL reset required.");
+      } else {
+        const remaining = Math.max(0, 3 - updated.failed_attempts);
+        setAttemptsLeft(remaining);
+        toast.error(
+          `Incorrect Authenticator code. ${remaining} attempt${remaining === 1 ? "" : "s"} left.`,
+        );
+      }
+      return;
+    }
+
+    await recordAttempt(cleanedEmail, true);
+    setAuthBusy(false);
+    setAdminPassword("");
+    setTotpCode("");
+    setStage("unlocked");
+    toast.success("Authenticator verified. Welcome to AMBLAZE Command Center.");
+  }
+
+  if (stage === "locked") {
+    return (
+      <main className="min-h-[80vh] bg-[#080D19] px-4 py-16 text-white flex items-center justify-center">
+        <div className="w-full max-w-md rounded-3xl border border-red-500/40 bg-[#101A2D] p-8 text-center shadow-2xl">
+          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400">
+            <Lock className="h-7 w-7" />
+          </div>
+          <h1 className="font-display text-2xl font-bold uppercase tracking-tight text-white">
+            Admin Account Locked
+          </h1>
+          <p className="mt-3 text-sm leading-relaxed text-[#9FB0CC]">
+            This admin account has been locked after 3 failed verification attempts. To restore
+            access, reset the lockout record manually via SQL in your Supabase database.
+          </p>
+          <Button asChild variant="outline" className="mt-6 rounded-full border-white/20 bg-white/5 text-white hover:bg-white/10">
+            <Link to="/">Return to Storefront</Link>
+          </Button>
         </div>
-      </div>
-    </main>
+      </main>
+    );
+  }
+
+  if (stage === "credentials") {
+    return (
+      <main className="min-h-[80vh] bg-[#080D19] px-4 py-14 text-white flex items-center justify-center">
+        <form
+          onSubmit={(e) => void handleCredentialsSubmit(e)}
+          className="w-full max-w-md space-y-5 rounded-3xl border border-[#245FFF]/35 bg-[#101A2D] p-7 shadow-2xl shadow-[#245FFF]/10"
+        >
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-[#4789FF]/30 bg-[#245FFF]/20 px-3 py-1 text-[11px] font-bold uppercase tracking-widest text-[#9FC5FF]">
+            <Lock className="h-3 w-3 text-[#FF6538]" /> ADMIN VAULT · STEP 1 OF 2
+          </div>
+          <div>
+            <h1 className="font-display text-2xl font-bold uppercase tracking-tight text-white">
+              Admin Authentication
+            </h1>
+            <p className="mt-1 text-xs text-[#9FB0CC]">
+              Fresh admin credentials are always required. Account locks after 3 failed attempts.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="vault-email" className="text-white/80">
+              Admin Email
+            </Label>
+            <Input
+              id="vault-email"
+              type="email"
+              autoComplete="username"
+              value={adminEmail}
+              onChange={(e) => setAdminEmail(e.target.value)}
+              placeholder="admin@domain.com"
+              className="border-white/15 bg-[#080D19] text-white placeholder:text-white/35"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="vault-password" className="text-white/80">
+              Admin Password
+            </Label>
+            <Input
+              id="vault-password"
+              type="password"
+              autoComplete="current-password"
+              value={adminPassword}
+              onChange={(e) => setAdminPassword(e.target.value)}
+              placeholder="••••••••••••"
+              className="border-white/15 bg-[#080D19] text-white placeholder:text-white/35"
+            />
+          </div>
+
+          {attemptsLeft < 3 && (
+            <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+              Warning: {attemptsLeft} attempt{attemptsLeft === 1 ? "" : "s"} remaining before
+              database lockout.
+            </p>
+          )}
+
+          <Button
+            type="submit"
+            disabled={authBusy}
+            className="h-11 w-full rounded-full bg-[#FF6538] font-semibold text-white hover:bg-[#FF8A54]"
+          >
+            {authBusy ? "Verifying..." : "Continue to Authenticator"}
+          </Button>
+        </form>
+      </main>
+    );
+  }
+
+  if (stage === "mfa-enroll" || stage === "mfa-verify") {
+    return (
+      <main className="min-h-[80vh] bg-[#080D19] px-4 py-14 text-white flex items-center justify-center">
+        <form
+          onSubmit={(e) => void handleTotpVerify(e)}
+          className="w-full max-w-md space-y-5 rounded-3xl border border-[#245FFF]/35 bg-[#101A2D] p-7 shadow-2xl shadow-[#245FFF]/10"
+        >
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-[#4789FF]/30 bg-[#245FFF]/20 px-3 py-1 text-[11px] font-bold uppercase tracking-widest text-[#9FC5FF]">
+            <Smartphone className="h-3 w-3 text-[#FF6538]" /> ADMIN VAULT · STEP 2 OF 2
+          </div>
+
+          <div>
+            <h1 className="font-display text-2xl font-bold uppercase tracking-tight text-white">
+              {stage === "mfa-enroll" ? "Link Authenticator App" : "Enter Authenticator Code"}
+            </h1>
+            <p className="mt-1 text-xs text-[#9FB0CC]">
+              {stage === "mfa-enroll"
+                ? "First-time setup: scan this QR code with Google Authenticator, Authy, or 1Password, then enter the 6-digit code below."
+                : "Open your linked Authenticator app and enter the current 6-digit code to unlock the panel."}
+            </p>
+          </div>
+
+          {stage === "mfa-enroll" && qrCodeSvg && (
+            <div className="space-y-3 rounded-2xl border border-white/10 bg-white p-4 text-center text-[#080D19]">
+              <img
+                src={qrCodeSvg}
+                alt="Scan with Authenticator App"
+                className="mx-auto h-44 w-44 object-contain"
+              />
+              {totpSecret && (
+                <div className="rounded-lg bg-slate-100 px-3 py-2 text-[11px]">
+                  <span className="block text-slate-500">Manual setup key:</span>
+                  <code className="font-mono font-bold tracking-wider text-[#080D19] break-all">
+                    {totpSecret}
+                  </code>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <Label htmlFor="totp-code" className="text-white/80">
+              6-Digit Authenticator Code
+            </Label>
+            <div className="relative flex items-center">
+              <KeyRound className="pointer-events-none absolute left-3.5 h-4 w-4 text-white/40" />
+              <Input
+                id="totp-code"
+                inputMode="numeric"
+                maxLength={6}
+                autoFocus
+                value={totpCode}
+                onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ""))}
+                placeholder="000000"
+                className="border-white/15 bg-[#080D19] pl-10 text-center font-mono text-lg tracking-[0.35em] text-white"
+              />
+            </div>
+          </div>
+
+          <Button
+            type="submit"
+            disabled={authBusy}
+            className="h-11 w-full rounded-full bg-[#245FFF] font-semibold text-white hover:bg-[#4789FF]"
+          >
+            <ShieldCheck className="h-4 w-4" />{" "}
+            {authBusy
+              ? "Verifying..."
+              : stage === "mfa-enroll"
+                ? "Link & Unlock Panel"
+                : "Verify & Unlock Panel"}
+          </Button>
+        </form>
+      </main>
+    );
+  }
+
+  return (
+    <UnlockedAdminDashboard
+      adminEmail={adminEmail}
+      onLockVault={() => {
+        setStage("credentials");
+        setAdminPassword("");
+        setTotpCode("");
+      }}
+    />
   );
 }
 
-function AdminDashboardPage() {
-  const { user, loading } = useAuth();
+function UnlockedAdminDashboard({
+  adminEmail,
+  onLockVault,
+}: {
+  adminEmail: string;
+  onLockVault: () => void;
+}) {
   const queryClient = useQueryClient();
-
-  // Strictly verified server-side via Postgres SECURITY DEFINER RPC + user_roles RLS.
-  // No email or admin secret exists anywhere in client code.
-  const adminCheckQuery = useQuery({
-    queryKey: ["server-admin-role", user?.id],
-    enabled: Boolean(user?.id),
-    staleTime: 30_000,
-    retry: false,
-    queryFn: async () => {
-      if (!user) return false;
-      const { data, error } = await supabase.rpc("has_role", {
-        _role: "admin",
-        _user_id: user.id,
-      });
-      if (error) return false;
-      return data === true;
-    },
-  });
-
-  const isVerifiedAdmin = Boolean(user) && adminCheckQuery.data === true;
 
   const productsQuery = useQuery({
     queryKey: ["admin-products"],
-    enabled: isVerifiedAdmin,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("products")
@@ -134,7 +474,6 @@ function AdminDashboardPage() {
 
   const ordersQuery = useQuery({
     queryKey: ["admin-orders"],
-    enabled: isVerifiedAdmin,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("orders")
@@ -147,7 +486,6 @@ function AdminDashboardPage() {
 
   const couponsQuery = useQuery({
     queryKey: ["admin-coupons"],
-    enabled: isVerifiedAdmin,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("coupons")
@@ -160,7 +498,6 @@ function AdminDashboardPage() {
 
   const bannersQuery = useQuery({
     queryKey: ["admin-banners"],
-    enabled: isVerifiedAdmin,
     queryFn: async () => {
       const client = supabase as unknown as BannersTableClient;
       const { data, error } = await client
@@ -174,7 +511,6 @@ function AdminDashboardPage() {
 
   const settingsQuery = useQuery({
     queryKey: ["admin-settings"],
-    enabled: isVerifiedAdmin,
     queryFn: async () => {
       const { data, error } = await supabase.from("site_settings").select("*");
       if (error) throw error;
@@ -202,19 +538,6 @@ function AdminDashboardPage() {
 
   const [campaignHeadline, setCampaignHeadline] = useState("");
   const [campaignSubhead, setCampaignSubhead] = useState("");
-
-  if (loading || (user && adminCheckQuery.isPending)) {
-    return (
-      <main className="flex min-h-[70vh] items-center justify-center bg-background px-4">
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#245FFF] border-t-transparent" />
-      </main>
-    );
-  }
-
-  // Non-admins see a standard 404; no admin UI or data is ever rendered or fetched.
-  if (!isVerifiedAdmin) {
-    return <StealthNotFound />;
-  }
 
   const products = productsQuery.data ?? [];
   const orders = ordersQuery.data ?? [];
@@ -524,11 +847,11 @@ function AdminDashboardPage() {
       <div className="mx-auto w-full max-w-[1320px]">
         <div className="mb-8 flex flex-wrap items-end justify-between gap-4 border-b border-[#245FFF]/25 pb-6">
           <div>
-            <p className="eyebrow eyebrow--light">AMBLAZE / OPERATIONS</p>
+            <p className="eyebrow eyebrow--light">AMBLAZE / VERIFIED 2FA SESSION</p>
             <h1 className="font-display text-2xl font-bold tracking-tight uppercase text-white sm:text-3xl md:text-4xl">
               Store Operations
             </h1>
-            <p className="mt-1 text-xs text-[#9FB0CC]">Verified admin session</p>
+            <p className="mt-1 text-xs text-[#9FB0CC]">{adminEmail}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -541,11 +864,12 @@ function AdminDashboardPage() {
               <RefreshCw className={`h-4 w-4 ${busyKey === "refresh" ? "animate-spin" : ""}`} /> Sync
             </Button>
             <Button
-              asChild
+              type="button"
               variant="outline"
-              className="rounded-full border-white/20 bg-white/5 text-white hover:bg-white/10"
+              onClick={onLockVault}
+              className="rounded-full border-red-400/30 bg-red-500/10 text-red-200 hover:bg-red-500/20"
             >
-              <Link to="/">Live Storefront</Link>
+              <LogOut className="h-4 w-4" /> Lock Panel
             </Button>
           </div>
         </div>
