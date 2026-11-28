@@ -1,0 +1,172 @@
+import { useState } from "react";
+import { Link, useRouter } from "@tanstack/react-router";
+import { Heart, Plus, Search, Sparkles } from "lucide-react";
+import { toast } from "sonner";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { supabase } from "@/integrations/supabase/client";
+import { formatPrice, productImage, productCategory, readSpec, type CatalogProduct } from "@/lib/catalog";
+import { useAuth, useCart } from "./app-context";
+
+export function ProductImage({ product, priority = false }: { product: CatalogProduct; priority?: boolean }) {
+  const image = productImage(product);
+  const alt = product.product_images.find((entry) => entry.image_url)?.alt_text ?? product.name;
+
+  return (
+    <div className="product-image-frame">
+      {image ? (
+        <img src={image} alt={alt} loading={priority ? "eager" : "lazy"} />
+      ) : (
+        <div className="product-photo-pending" role="img" aria-label={`${product.name} product photo pending`}>
+          <Sparkles aria-hidden="true" />
+          <span>Product photo pending</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function verifiedHighlights(product: CatalogProduct): string[] {
+  const result: string[] = [];
+  const wattage = readSpec(product.specifications, "wattage_w");
+  const length = readSpec(product.specifications, "length_m");
+  const current = readSpec(product.specifications, "output_current_a");
+  const connector = readSpec(product.specifications, "connector");
+  const ports = readSpec(product.specifications, "ports");
+  const connectors = readSpec(product.specifications, "connectors");
+
+  if (typeof wattage === "number") result.push(`${wattage} W`);
+  if (typeof length === "number") result.push(`${length} m`);
+  if (typeof current === "number") result.push(`${current} A`);
+  if (typeof connector === "string") result.push(connector);
+  if (Array.isArray(connectors)) result.push("4-in-1 connectors");
+  else if (Array.isArray(ports) && ports.length) result.push(ports.map(String).join(" + "));
+  return result.slice(0, 2);
+}
+
+function WishlistButton({ product }: { product: CatalogProduct }) {
+  const { user } = useAuth();
+  const router = useRouter();
+  const [saved, setSaved] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  async function toggleWishlist() {
+    if (!user) {
+      toast.message("Sign in to save this product.");
+      await router.navigate({ to: "/account" });
+      return;
+    }
+    setBusy(true);
+    if (saved) {
+      const { error } = await supabase
+        .from("wishlists")
+        .delete()
+        .eq("user_id", user.id)
+        .eq("product_id", product.id);
+      if (error) toast.error("We couldn’t remove that saved item.");
+      else setSaved(false);
+    } else {
+      const { error } = await supabase
+        .from("wishlists")
+        .upsert({ user_id: user.id, product_id: product.id }, { onConflict: "user_id,product_id" });
+      if (error) toast.error("We couldn’t save that item.");
+      else {
+        setSaved(true);
+        toast.success("Saved to your wishlist.");
+      }
+    }
+    setBusy(false);
+  }
+
+  return (
+    <Button
+      type="button"
+      variant="secondary"
+      size="icon"
+      aria-label={saved ? `Remove ${product.name} from wishlist` : `Save ${product.name} to wishlist`}
+      title={saved ? "Remove from wishlist" : "Save to wishlist"}
+      disabled={busy}
+      onClick={() => void toggleWishlist()}
+    >
+      <Heart aria-hidden="true" className={saved ? "fill-current" : ""} />
+    </Button>
+  );
+}
+
+export function ProductCard({ product, index = 0 }: { product: CatalogProduct; index?: number }) {
+  const [quickViewOpen, setQuickViewOpen] = useState(false);
+  const { add, setCartOpen } = useCart();
+  const highlights = verifiedHighlights(product);
+  const category = productCategory(product);
+
+  function addProduct() {
+    add(product);
+    if (product.stock_qty !== 0) setCartOpen(true);
+  }
+
+  return (
+    <article className="product-card" style={{ "--card-index": index } as React.CSSProperties}>
+      <div className={`product-card-image product-card-image--${category}`}>
+        <Link to="/product/$slug" params={{ slug: product.slug }} aria-label={`View ${product.name}`}>
+          <ProductImage product={product} />
+        </Link>
+        <div className="product-card-actions">
+          <WishlistButton product={product} />
+          <Button type="button" variant="secondary" size="icon" aria-label={`Quick view ${product.name}`} title="Quick view" onClick={() => setQuickViewOpen(true)}>
+            <Search aria-hidden="true" />
+          </Button>
+        </div>
+        {product.stock_qty === null && <Badge variant="outline" className="availability-badge">Stock to confirm</Badge>}
+        {product.stock_qty === 0 && <Badge variant="outline" className="availability-badge">Out of stock</Badge>}
+      </div>
+      <div className="product-card-details">
+        <p className="product-card-category">{category === "chargers" ? "CHARGER" : "CABLE"}</p>
+        <Link to="/product/$slug" params={{ slug: product.slug }} className="product-card-title">{product.name}</Link>
+        <div className="product-card-highlights">
+          {highlights.map((highlight) => <span key={highlight}>{highlight}</span>)}
+        </div>
+        <div className="product-card-footer">
+          <strong>{formatPrice(product.price_inr)}</strong>
+          <Button type="button" size="sm" disabled={product.stock_qty === 0} onClick={addProduct}>
+            <Plus aria-hidden="true" /> Add
+          </Button>
+        </div>
+      </div>
+      <Dialog open={quickViewOpen} onOpenChange={setQuickViewOpen}>
+        <DialogContent className="quick-view-dialog">
+          <div className="quick-view-image"><ProductImage product={product} /></div>
+          <div className="quick-view-copy">
+            <DialogHeader>
+              <p className="eyebrow">{category === "chargers" ? "CHARGER" : "CABLE"}</p>
+              <DialogTitle>{product.name}</DialogTitle>
+              <DialogDescription>{product.description}</DialogDescription>
+            </DialogHeader>
+            <strong className="quick-view-price">{formatPrice(product.price_inr)}</strong>
+            <div className="quick-view-facts">
+              {highlights.map((highlight) => <span key={highlight}>{highlight}</span>)}
+            </div>
+            {product.stock_qty === null && <p className="inventory-note">Availability is awaiting a confirmed stock count.</p>}
+            <div className="quick-view-buttons">
+              <Button type="button" size="lg" disabled={product.stock_qty === 0} onClick={addProduct}>Add to bag <Plus aria-hidden="true" /></Button>
+              <Button asChild type="button" size="lg" variant="outline" onClick={() => setQuickViewOpen(false)}>
+                <Link to="/product/$slug" params={{ slug: product.slug }}>Product details</Link>
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </article>
+  );
+}
+
+export function ProductGrid({ products, emptyMessage = "No products match those filters." }: { products: CatalogProduct[]; emptyMessage?: string }) {
+  if (products.length === 0) return <p className="empty-results">{emptyMessage}</p>;
+  return <div className="product-grid">{products.map((product, index) => <ProductCard key={product.id} product={product} index={index} />)}</div>;
+}
