@@ -10,16 +10,81 @@ export type CatalogSettings = Record<string, Json>;
 
 type ProductManifestMap = Record<string, string[]>;
 
+const VERIFIED_STUDIO_GALLERY: ProductManifestMap = {
+  "charger-adaptive": [
+    "/products/charger-adaptive/charger-adaptive-view-01.jpg",
+    "/products/charger-adaptive/charger-adaptive-view-02.jpg",
+    "/products/charger-adaptive/charger-adaptive-view-03.jpg",
+    "/products/charger-adaptive/charger-adaptive-view-04.jpg",
+    "/products/charger-adaptive/charger-adaptive-view-05.jpg",
+  ],
+  "charger-25w-pd": [
+    "/products/charger-25w-pd/charger-25w-pd-view-01.jpg",
+    "/products/charger-25w-pd/charger-25w-pd-view-02.jpg",
+    "/products/charger-25w-pd/charger-25w-pd-view-03.jpg",
+    "/products/charger-25w-pd/charger-25w-pd-view-04.jpg",
+    "/products/charger-25w-pd/charger-25w-pd-view-05.jpg",
+  ],
+  "charger-80w": [
+    "/products/charger-80w/charger-80w-view-01.jpg",
+    "/products/charger-80w/charger-80w-view-02.jpg",
+    "/products/charger-80w/charger-80w-view-03.jpg",
+    "/products/charger-80w/charger-80w-view-04.jpg",
+    "/products/charger-80w/charger-80w-view-05.jpg",
+  ],
+  "charger-25w-pd-3a": [
+    "/products/charger-25w-pd-3a/charger-25w-pd-3a-view-01.jpg",
+    "/products/charger-25w-pd-3a/charger-25w-pd-3a-view-02.jpg",
+    "/products/charger-25w-pd-3a/charger-25w-pd-3a-view-03.jpg",
+    "/products/charger-25w-pd-3a/charger-25w-pd-3a-view-04.jpg",
+    "/products/charger-25w-pd-3a/charger-25w-pd-3a-view-05.jpg",
+  ],
+  "charger-65w": [
+    "/products/charger-65w/charger-65w-view-01.jpg",
+    "/products/charger-65w/charger-65w-view-02.jpg",
+    "/products/charger-65w/charger-65w-view-03.jpg",
+    "/products/charger-65w/charger-65w-view-04.jpg",
+    "/products/charger-65w/charger-65w-view-05.jpg",
+  ],
+  "cable-lightning": [
+    "/products/cable-lightning/cable-lightning-view-01.jpg",
+    "/products/cable-lightning/cable-lightning-view-02.jpg",
+    "/products/cable-lightning/cable-lightning-view-03.jpg",
+    "/products/cable-lightning/cable-lightning-view-05.jpg",
+  ],
+  "cable-4-in-1": [
+    "/products/cable-4-in-1/cable-4-in-1-view-01.jpg",
+    "/products/cable-4-in-1/cable-4-in-1-view-02.jpg",
+    "/products/cable-4-in-1/cable-4-in-1-view-03.jpg",
+    "/products/cable-4-in-1/cable-4-in-1-view-04.jpg",
+    "/products/cable-4-in-1/cable-4-in-1-view-05.jpg",
+  ],
+  "cable-usb-a-to-c": [
+    "/products/cable-usb-a-to-c/cable-usb-a-to-c-view-01.jpg",
+    "/products/cable-usb-a-to-c/cable-usb-a-to-c-view-02.jpg",
+    "/products/cable-usb-a-to-c/cable-usb-a-to-c-view-03.jpg",
+    "/products/cable-usb-a-to-c/cable-usb-a-to-c-view-04.jpg",
+    "/products/cable-usb-a-to-c/cable-usb-a-to-c-view-05.jpg",
+  ],
+  "cable-type-c-to-c": [
+    "/products/cable-type-c-to-c/cable-type-c-to-c-view-01.jpg",
+    "/products/cable-type-c-to-c/cable-type-c-to-c-view-02.jpg",
+    "/products/cable-type-c-to-c/cable-type-c-to-c-view-03.jpg",
+    "/products/cable-type-c-to-c/cable-type-c-to-c-view-04.jpg",
+    "/products/cable-type-c-to-c/cable-type-c-to-c-view-05.jpg",
+  ],
+};
+
 let manifestCache: ProductManifestMap | null = null;
 
 async function loadProductManifest(): Promise<ProductManifestMap> {
   if (manifestCache) return manifestCache;
-  if (typeof window === "undefined") return {};
+  if (typeof window === "undefined") return VERIFIED_STUDIO_GALLERY;
   try {
     const response = await fetch("/products/manifest.json");
-    if (!response.ok) return {};
+    if (!response.ok) return VERIFIED_STUDIO_GALLERY;
     const raw: unknown = await response.json();
-    const map: ProductManifestMap = {};
+    const map: ProductManifestMap = { ...VERIFIED_STUDIO_GALLERY };
     if (raw && typeof raw === "object" && !Array.isArray(raw)) {
       for (const [slug, value] of Object.entries(raw as Record<string, unknown>)) {
         if (Array.isArray(value)) {
@@ -42,7 +107,7 @@ async function loadProductManifest(): Promise<ProductManifestMap> {
     manifestCache = map;
     return map;
   } catch {
-    return {};
+    return VERIFIED_STUDIO_GALLERY;
   }
 }
 
@@ -63,14 +128,14 @@ async function fetchProducts(): Promise<CatalogProduct[]> {
       (left, right) => left.sort_order - right.sort_order,
     );
     const hasUsableDbImage = sortedDbImages.some((img) => Boolean(img.image_url));
-    const manifestUrls = manifest[product.slug] ?? [];
+    const manifestUrls = manifest[product.slug] ?? VERIFIED_STUDIO_GALLERY[product.slug] ?? [];
 
     const hydratedImages: Tables<"product_images">[] = hasUsableDbImage
       ? sortedDbImages
       : manifestUrls.map((url, index) => ({
           id: `${product.id}-manifest-${index}`,
           product_id: product.id,
-          asset_key: `${product.slug}-${index}`,
+          asset_key: `${product.slug}-view-0${index + 1}`,
           image_url: url.startsWith("/") ? url : `/products/${product.slug}/${url}`,
           alt_text: `${product.name} studio photo ${index + 1}`,
           is_primary: index === 0,
