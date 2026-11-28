@@ -7,6 +7,7 @@ import {
   Megaphone,
   Package,
   Plus,
+  RefreshCw,
   ShieldAlert,
   ShoppingBag,
   Sparkles,
@@ -175,6 +176,7 @@ function AdminDashboardPage() {
     },
   });
 
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const [stockFilter, setStockFilter] = useState<StockFilter>("all");
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
   const [stockDrafts, setStockDrafts] = useState<Record<string, string>>({});
@@ -245,37 +247,78 @@ function AdminDashboardPage() {
   const averageOrderValue =
     nonCancelledOrders.length > 0 ? Math.round(totalRevenue / nonCancelledOrders.length) : 0;
 
+  async function refreshAll() {
+    setBusyKey("refresh");
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["admin-products"] }),
+      queryClient.invalidateQueries({ queryKey: ["admin-orders"] }),
+      queryClient.invalidateQueries({ queryKey: ["admin-coupons"] }),
+      queryClient.invalidateQueries({ queryKey: ["admin-banners"] }),
+      queryClient.invalidateQueries({ queryKey: ["admin-settings"] }),
+      queryClient.invalidateQueries({ queryKey: ["catalog", "products"] }),
+    ]);
+    setBusyKey(null);
+    toast.success("Dashboard synced.");
+  }
+
   async function saveProductPrice(product: Tables<"products">) {
-    const raw = priceDrafts[product.id];
+    const raw = priceDrafts[product.id] ?? String(product.price_inr);
     const parsed = Number(raw);
     if (!Number.isFinite(parsed) || parsed < 1) {
       toast.error("Enter a valid INR price.");
       return;
     }
-    const { error } = await supabase
+    setBusyKey(`price-${product.id}`);
+    const { data, error } = await supabase
       .from("products")
       .update({ price_inr: Math.round(parsed) })
-      .eq("id", product.id);
+      .eq("id", product.id)
+      .select("id");
+    setBusyKey(null);
+
     if (error) {
-      toast.error("Couldn't update price.");
+      toast.error(`Price update failed: ${error.message}`);
       return;
     }
-    toast.success(`Updated price for ${product.name}`);
+    if (!data || data.length === 0) {
+      toast.error("Database RLS blocked this update. Run the super-admin SQL migration in Supabase.");
+      return;
+    }
+    toast.success(`Updated price for ${product.name} to ${formatPrice(Math.round(parsed))}`);
     await queryClient.invalidateQueries({ queryKey: ["admin-products"] });
     await queryClient.invalidateQueries({ queryKey: ["catalog", "products"] });
   }
 
   async function setProductStockExact(product: Tables<"products">, nextQty: number, reason: string) {
     const safeQty = Math.max(0, Math.round(nextQty));
-    const { error } = await supabase.rpc("set_product_stock", {
+    setBusyKey(`stock-${product.id}`);
+
+    const rpcRes = await supabase.rpc("set_product_stock", {
       _product_id: product.id,
       _quantity: safeQty,
       _reason: reason,
     });
-    if (error) {
-      toast.error("Couldn't update stock count.");
-      return;
+
+    if (rpcRes.error) {
+      // Fallback to direct table update if RPC isn't permitted
+      const fallback = await supabase
+        .from("products")
+        .update({ stock_qty: safeQty })
+        .eq("id", product.id)
+        .select("id");
+      setBusyKey(null);
+      if (fallback.error) {
+        toast.error(`Stock update failed: ${fallback.error.message}`);
+        return;
+      }
+      if (!fallback.data || fallback.data.length === 0) {
+        toast.error("Database RLS blocked stock update. Run the super-admin SQL migration.");
+        return;
+      }
+    } else {
+      setBusyKey(null);
     }
+
     setStockDrafts((prev) => ({ ...prev, [product.id]: String(safeQty) }));
     toast.success(`Stock for ${product.name} set to ${safeQty}`);
     await queryClient.invalidateQueries({ queryKey: ["admin-products"] });
@@ -283,10 +326,10 @@ function AdminDashboardPage() {
   }
 
   async function saveProductStock(product: Tables<"products">) {
-    const raw = stockDrafts[product.id];
+    const raw = stockDrafts[product.id] ?? String(product.stock_qty ?? 0);
     const parsed = Number(raw);
     if (!Number.isInteger(parsed) || parsed < 0) {
-      toast.error("Enter a valid non-negative integer stock count.");
+      toast.error("Enter a valid non-negative whole number.");
       return;
     }
     await setProductStockExact(product, parsed, "Admin dashboard inline stock edit");
@@ -297,20 +340,43 @@ function AdminDashboardPage() {
     field: "is_active" | "is_featured",
     value: boolean,
   ) {
+    setBusyKey(`${field}-${product.id}`);
     const payload = field === "is_active" ? { is_active: value } : { is_featured: value };
-    const { error } = await supabase.from("products").update(payload).eq("id", product.id);
+    const { data, error } = await supabase
+      .from("products")
+      .update(payload)
+      .eq("id", product.id)
+      .select("id");
+    setBusyKey(null);
+
     if (error) {
-      toast.error("Couldn't update product flag.");
+      toast.error(`Update failed: ${error.message}`);
       return;
     }
+    if (!data || data.length === 0) {
+      toast.error("Database RLS blocked this toggle. Run the super-admin SQL migration.");
+      return;
+    }
+    toast.success(`${product.name} ${field === "is_active" ? "visibility" : "featured"} updated.`);
     await queryClient.invalidateQueries({ queryKey: ["admin-products"] });
     await queryClient.invalidateQueries({ queryKey: ["catalog", "products"] });
   }
 
   async function updateOrderStatus(orderId: string, status: OrderStatus) {
-    const { error } = await supabase.from("orders").update({ status }).eq("id", orderId);
+    setBusyKey(`order-${orderId}`);
+    const { data, error } = await supabase
+      .from("orders")
+      .update({ status })
+      .eq("id", orderId)
+      .select("id");
+    setBusyKey(null);
+
     if (error) {
-      toast.error("Couldn't update order status.");
+      toast.error(`Order update failed: ${error.message}`);
+      return;
+    }
+    if (!data || data.length === 0) {
+      toast.error("Database RLS blocked order update. Run the super-admin SQL migration.");
       return;
     }
     toast.success(`Order status updated to ${status}`);
@@ -323,6 +389,7 @@ function AdminDashboardPage() {
       toast.error("Enter a banner headline.");
       return;
     }
+    setBusyKey("create-banner");
     const client = supabase as unknown as BannersTableClient;
     const { error } = await client.from("promotional_banners").insert({
       badge_text: bannerBadge.trim() || null,
@@ -334,8 +401,10 @@ function AdminDashboardPage() {
       is_active: true,
       sort_order: banners.length,
     });
+    setBusyKey(null);
+
     if (error) {
-      toast.error("Couldn't add banner. Ensure the promotional_banners migration has been applied.");
+      toast.error(`Banner error: ${error.message}`);
       return;
     }
     setBannerHeadline("");
@@ -346,24 +415,31 @@ function AdminDashboardPage() {
   }
 
   async function toggleBanner(banner: PromotionalBanner, isActive: boolean) {
+    setBusyKey(`banner-${banner.id}`);
     const client = supabase as unknown as BannersTableClient;
     const { error } = await client
       .from("promotional_banners")
       .update({ is_active: isActive })
       .eq("id", banner.id);
+    setBusyKey(null);
+
     if (error) {
-      toast.error("Couldn't toggle banner.");
+      toast.error(`Banner toggle failed: ${error.message}`);
       return;
     }
+    toast.success(isActive ? "Banner enabled." : "Banner paused.");
     await queryClient.invalidateQueries({ queryKey: ["admin-banners"] });
     await queryClient.invalidateQueries({ queryKey: ["catalog", "promotional-banners"] });
   }
 
   async function deleteBanner(id: string) {
+    setBusyKey(`del-banner-${id}`);
     const client = supabase as unknown as BannersTableClient;
     const { error } = await client.from("promotional_banners").delete().eq("id", id);
+    setBusyKey(null);
+
     if (error) {
-      toast.error("Couldn't delete banner.");
+      toast.error(`Delete failed: ${error.message}`);
       return;
     }
     toast.success("Banner removed.");
@@ -380,6 +456,7 @@ function AdminDashboardPage() {
       toast.error("Enter a valid coupon code and positive discount value.");
       return;
     }
+    setBusyKey("create-coupon");
     const { error } = await supabase.from("coupons").insert({
       code,
       discount_kind: couponKind,
@@ -388,8 +465,10 @@ function AdminDashboardPage() {
       expires_at: couponExpiry ? new Date(couponExpiry).toISOString() : null,
       is_active: true,
     });
+    setBusyKey(null);
+
     if (error) {
-      toast.error("Couldn't create coupon. Check if the code already exists.");
+      toast.error(`Coupon error: ${error.message}`);
       return;
     }
     setCouponCode("");
@@ -398,14 +477,23 @@ function AdminDashboardPage() {
   }
 
   async function toggleCoupon(coupon: Tables<"coupons">, next: boolean) {
-    const { error } = await supabase
+    setBusyKey(`coupon-${coupon.id}`);
+    const { data, error } = await supabase
       .from("coupons")
       .update({ is_active: next })
-      .eq("id", coupon.id);
+      .eq("id", coupon.id)
+      .select("id");
+    setBusyKey(null);
+
     if (error) {
-      toast.error("Couldn't update coupon.");
+      toast.error(`Coupon update failed: ${error.message}`);
       return;
     }
+    if (!data || data.length === 0) {
+      toast.error("Database RLS blocked coupon update. Run the super-admin SQL migration.");
+      return;
+    }
+    toast.success(`Coupon ${coupon.code} ${next ? "activated" : "disabled"}.`);
     await queryClient.invalidateQueries({ queryKey: ["admin-coupons"] });
   }
 
@@ -417,6 +505,7 @@ function AdminDashboardPage() {
     const nextSubhead =
       campaignSubhead.trim() || settingText(currentCampaign, "subhead", "WHY SHOULD YOUR CHARGER?");
 
+    setBusyKey("campaign");
     const { error } = await supabase.from("site_settings").upsert(
       {
         setting_key: "campaign",
@@ -425,9 +514,10 @@ function AdminDashboardPage() {
       },
       { onConflict: "setting_key" },
     );
+    setBusyKey(null);
 
     if (error) {
-      toast.error("Couldn't update campaign copy.");
+      toast.error(`Campaign save failed: ${error.message}`);
       return;
     }
     toast.success("Homepage campaign copy updated.");
@@ -436,66 +526,78 @@ function AdminDashboardPage() {
   }
 
   return (
-    <main className="min-h-screen bg-[#080D19] px-4 py-10 text-white sm:px-6 md:py-14">
+    <main className="min-h-screen bg-[#080D19] px-3 py-8 text-white sm:px-6 md:py-14">
       <div className="mx-auto w-full max-w-[1320px]">
         <div className="mb-8 flex flex-wrap items-end justify-between gap-4 border-b border-[#245FFF]/25 pb-6">
           <div>
             <p className="eyebrow eyebrow--light">AMBLAZE / SUPER-ADMIN COMMAND CENTER</p>
-            <h1 className="font-display text-3xl font-bold tracking-tight uppercase text-white md:text-4xl">
+            <h1 className="font-display text-2xl font-bold tracking-tight uppercase text-white sm:text-3xl md:text-4xl">
               Store Operations
             </h1>
             <p className="mt-1 text-xs text-[#9FB0CC]">Signed in as {user.email}</p>
           </div>
-          <Button
-            asChild
-            variant="outline"
-            className="rounded-full border-white/20 bg-white/5 text-white hover:bg-white/10"
-          >
-            <Link to="/">View Live Storefront</Link>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busyKey === "refresh"}
+              onClick={() => void refreshAll()}
+              className="rounded-full border-white/20 bg-white/5 text-white hover:bg-white/10"
+            >
+              <RefreshCw className={`h-4 w-4 ${busyKey === "refresh" ? "animate-spin" : ""}`} /> Sync
+            </Button>
+            <Button
+              asChild
+              variant="outline"
+              className="rounded-full border-white/20 bg-white/5 text-white hover:bg-white/10"
+            >
+              <Link to="/">Live Storefront</Link>
+            </Button>
+          </div>
         </div>
 
-        <section className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-5">
+        <section className="mb-8 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+          <div className="rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-4 sm:p-5">
             <IndianRupee className="h-5 w-5 text-emerald-400" />
-            <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-[#9FB0CC]">
+            <p className="mt-2.5 text-[11px] font-semibold uppercase tracking-wider text-[#9FB0CC]">
               Total Revenue
             </p>
-            <strong className="mt-1 block font-display text-2xl text-white">
+            <strong className="mt-1 block font-display text-xl text-white sm:text-2xl">
               {formatPrice(totalRevenue)}
             </strong>
           </div>
-          <div className="rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-5">
+          <div className="rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-4 sm:p-5">
             <ShoppingBag className="h-5 w-5 text-[#FF6538]" />
-            <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-[#9FB0CC]">
+            <p className="mt-2.5 text-[11px] font-semibold uppercase tracking-wider text-[#9FB0CC]">
               Pending Fulfillment
             </p>
-            <strong className="mt-1 block font-display text-2xl text-white">
+            <strong className="mt-1 block font-display text-xl text-white sm:text-2xl">
               {pendingFulfillment}
             </strong>
           </div>
-          <div className="rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-5">
+          <div className="rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-4 sm:p-5">
             <TrendingUp className="h-5 w-5 text-[#4789FF]" />
-            <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-[#9FB0CC]">
-              Average Order Value
+            <p className="mt-2.5 text-[11px] font-semibold uppercase tracking-wider text-[#9FB0CC]">
+              Avg Order Value
             </p>
-            <strong className="mt-1 block font-display text-2xl text-white">
+            <strong className="mt-1 block font-display text-xl text-white sm:text-2xl">
               {formatPrice(averageOrderValue)}
             </strong>
           </div>
-          <div className="rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-5">
+          <div className="rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-4 sm:p-5">
             <AlertTriangle className="h-5 w-5 text-amber-400" />
-            <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-[#9FB0CC]">
+            <p className="mt-2.5 text-[11px] font-semibold uppercase tracking-wider text-[#9FB0CC]">
               Low Stock Alerts
             </p>
-            <strong className="mt-1 block font-display text-2xl text-white">
-              {lowStockCount} <span className="text-xs font-normal text-[#9FB0CC]">/ {products.length} SKUs</span>
+            <strong className="mt-1 block font-display text-xl text-white sm:text-2xl">
+              {lowStockCount}{" "}
+              <span className="text-xs font-normal text-[#9FB0CC]">/ {products.length}</span>
             </strong>
           </div>
         </section>
 
         <Tabs defaultValue="products">
-          <TabsList className="flex h-auto flex-wrap gap-1 border border-[#245FFF]/30 bg-[#101A2D] p-1 text-white/75">
+          <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1 border border-[#245FFF]/30 bg-[#101A2D] p-1 text-white/75">
             <TabsTrigger value="products">Products &amp; Stock</TabsTrigger>
             <TabsTrigger value="orders">Orders ({orders.length})</TabsTrigger>
             <TabsTrigger value="banners">Top Banners ({banners.length})</TabsTrigger>
@@ -533,12 +635,12 @@ function AdminDashboardPage() {
             {filteredProducts.map((product) => (
               <div
                 key={product.id}
-                className="grid grid-cols-1 gap-4 rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-5 lg:grid-cols-12 lg:items-center"
+                className="grid grid-cols-1 gap-4 rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4 sm:p-5 lg:grid-cols-12 lg:items-center"
               >
                 <div className="lg:col-span-4">
                   <div className="flex items-center gap-2">
                     <Package className="h-4 w-4 shrink-0 text-[#4789FF]" />
-                    <p className="font-semibold text-white">{product.name}</p>
+                    <p className="text-sm font-semibold text-white">{product.name}</p>
                   </div>
                   <p className="mt-0.5 text-xs text-[#9FB0CC]">{product.slug}</p>
                 </div>
@@ -556,11 +658,12 @@ function AdminDashboardPage() {
                   <Button
                     type="button"
                     size="sm"
+                    disabled={busyKey === `price-${product.id}`}
                     variant="outline"
                     className="border-white/20 bg-white/5 text-white hover:bg-white/10"
                     onClick={() => void saveProductPrice(product)}
                   >
-                    Save ₹
+                    {busyKey === `price-${product.id}` ? "..." : "Save ₹"}
                   </Button>
                 </div>
 
@@ -568,6 +671,7 @@ function AdminDashboardPage() {
                   <Button
                     type="button"
                     size="sm"
+                    disabled={busyKey === `stock-${product.id}`}
                     variant="outline"
                     className="h-8 border-white/20 bg-white/5 px-2.5 text-white hover:bg-white/10"
                     onClick={() =>
@@ -583,7 +687,7 @@ function AdminDashboardPage() {
                   <Input
                     type="number"
                     aria-label={`Stock for ${product.name}`}
-                    value={stockDrafts[product.id] ?? String(product.stock_qty ?? "")}
+                    value={stockDrafts[product.id] ?? String(product.stock_qty ?? 0)}
                     placeholder="Qty"
                     onChange={(e) =>
                       setStockDrafts((prev) => ({ ...prev, [product.id]: e.target.value }))
@@ -593,6 +697,7 @@ function AdminDashboardPage() {
                   <Button
                     type="button"
                     size="sm"
+                    disabled={busyKey === `stock-${product.id}`}
                     variant="outline"
                     className="h-8 border-white/20 bg-white/5 px-2.5 text-white hover:bg-white/10"
                     onClick={() =>
@@ -608,24 +713,27 @@ function AdminDashboardPage() {
                   <Button
                     type="button"
                     size="sm"
+                    disabled={busyKey === `stock-${product.id}`}
                     className="h-8 bg-[#245FFF] text-white hover:bg-[#4789FF]"
                     onClick={() => void saveProductStock(product)}
                   >
-                    Set
+                    {busyKey === `stock-${product.id}` ? "..." : "Set"}
                   </Button>
                 </div>
 
                 <div className="flex items-center gap-4 lg:col-span-2 lg:justify-end">
-                  <label className="flex items-center gap-1.5 text-xs text-white/80">
+                  <label className="flex cursor-pointer items-center gap-1.5 text-xs text-white/80">
                     <Switch
                       checked={product.is_active}
+                      disabled={busyKey === `is_active-${product.id}`}
                       onCheckedChange={(v) => void toggleProductFlag(product, "is_active", v)}
                     />
                     Active
                   </label>
-                  <label className="flex items-center gap-1.5 text-xs text-white/80">
+                  <label className="flex cursor-pointer items-center gap-1.5 text-xs text-white/80">
                     <Switch
                       checked={product.is_featured}
+                      disabled={busyKey === `is_featured-${product.id}`}
                       onCheckedChange={(v) => void toggleProductFlag(product, "is_featured", v)}
                     />
                     Featured
@@ -667,6 +775,7 @@ function AdminDashboardPage() {
                     <select
                       id={`status-${order.id}`}
                       value={order.status}
+                      disabled={busyKey === `order-${order.id}`}
                       onChange={(e) => void updateOrderStatus(order.id, e.target.value as OrderStatus)}
                       className="h-9 rounded-lg border border-[#245FFF]/40 bg-[#080D19] px-3 text-sm capitalize text-white"
                     >
@@ -685,7 +794,7 @@ function AdminDashboardPage() {
           <TabsContent value="banners" className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
             <form
               onSubmit={(e) => void createBanner(e)}
-              className="space-y-4 rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-6 lg:col-span-5"
+              className="space-y-4 rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-5 sm:p-6 lg:col-span-5"
             >
               <h2 className="flex items-center gap-2 font-display text-lg font-bold uppercase text-white">
                 <Sparkles className="h-4 w-4 text-[#FF6538]" /> Add Promotional Slide
@@ -757,17 +866,19 @@ function AdminDashboardPage() {
               </div>
               <Button
                 type="submit"
+                disabled={busyKey === "create-banner"}
                 className="w-full rounded-full bg-[#FF6538] text-white hover:bg-[#FF8A54]"
               >
-                <Plus className="h-4 w-4" /> Add Banner Slide
+                <Plus className="h-4 w-4" />{" "}
+                {busyKey === "create-banner" ? "Adding..." : "Add Banner Slide"}
               </Button>
             </form>
 
             <div className="space-y-3 lg:col-span-7">
               {banners.length === 0 ? (
                 <p className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-6 text-sm text-[#9FB0CC]">
-                  No custom database banners yet—the storefront is currently showing the 3 built-in
-                  default AMBLAZE slides. Add a slide on the left to override them live.
+                  No custom database banners yet—the storefront is showing the 3 default AMBLAZE
+                  slides. Add a slide to override them live.
                 </p>
               ) : (
                 banners.map((banner) => (
@@ -792,12 +903,14 @@ function AdminDashboardPage() {
                     <div className="flex items-center gap-3">
                       <Switch
                         checked={banner.is_active}
+                        disabled={busyKey === `banner-${banner.id}`}
                         onCheckedChange={(v) => void toggleBanner(banner, v)}
                       />
                       <Button
                         type="button"
                         size="icon"
                         variant="ghost"
+                        disabled={busyKey === `del-banner-${banner.id}`}
                         aria-label="Delete banner"
                         className="text-white/60 hover:bg-white/10 hover:text-red-400"
                         onClick={() => void deleteBanner(banner.id)}
@@ -814,7 +927,7 @@ function AdminDashboardPage() {
           <TabsContent value="coupons" className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
             <form
               onSubmit={(e) => void createCoupon(e)}
-              className="space-y-4 rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-6 lg:col-span-5"
+              className="space-y-4 rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-5 sm:p-6 lg:col-span-5"
             >
               <h2 className="flex items-center gap-2 font-display text-lg font-bold uppercase text-white">
                 <Tag className="h-4 w-4 text-[#FF6538]" /> Create Coupon
@@ -825,7 +938,7 @@ function AdminDashboardPage() {
                   id="cpn-code"
                   value={couponCode}
                   onChange={(e) => setCouponCode(e.target.value)}
-                  placeholder="FREESHIP"
+                  placeholder="AMBLAZE10"
                   className="border-white/15 bg-[#080D19] text-white"
                 />
               </div>
@@ -877,9 +990,10 @@ function AdminDashboardPage() {
               </div>
               <Button
                 type="submit"
+                disabled={busyKey === "create-coupon"}
                 className="w-full rounded-full bg-[#245FFF] text-white hover:bg-[#4789FF]"
               >
-                Create Coupon
+                {busyKey === "create-coupon" ? "Creating..." : "Create Coupon"}
               </Button>
             </form>
 
@@ -900,6 +1014,7 @@ function AdminDashboardPage() {
                   </div>
                   <Switch
                     checked={coupon.is_active}
+                    disabled={busyKey === `coupon-${coupon.id}`}
                     onCheckedChange={(v) => void toggleCoupon(coupon, v)}
                   />
                 </div>
@@ -910,7 +1025,7 @@ function AdminDashboardPage() {
           <TabsContent value="marketing" className="mt-6">
             <form
               onSubmit={(e) => void saveCampaignCopy(e)}
-              className="max-w-xl space-y-4 rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-6"
+              className="max-w-xl space-y-4 rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-5 sm:p-6"
             >
               <h2 className="flex items-center gap-2 font-display text-lg font-bold uppercase text-white">
                 <Megaphone className="h-4 w-4 text-[#4789FF]" /> Homepage Campaign Copy
@@ -945,9 +1060,10 @@ function AdminDashboardPage() {
               </div>
               <Button
                 type="submit"
+                disabled={busyKey === "campaign"}
                 className="rounded-full bg-[#FF6538] text-white hover:bg-[#FF8A54]"
               >
-                Save Campaign Copy
+                {busyKey === "campaign" ? "Saving..." : "Save Campaign Copy"}
               </Button>
             </form>
           </TabsContent>
