@@ -33,6 +33,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { formatPrice, productImage, productsQueryOptions } from "@/lib/catalog";
 import { useAuth, useCart } from "./app-context";
 import { TopBannerSlider } from "./top-banner-slider";
+import { BlazeAI } from "./blaze-ai";
 
 const SHOP_SEARCH_DEFAULTS = { q: "", sort: "featured" };
 const SUPER_ADMIN_EMAIL = "pokemoncollector288@gmail.com";
@@ -596,6 +597,7 @@ export function StorefrontChrome({ children }: { children: ReactNode }) {
       <SiteHeader />
       {children}
       <SiteFooter />
+      <BlazeAI />
     </div>
   );
 }
