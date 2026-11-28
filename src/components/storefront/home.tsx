@@ -137,7 +137,7 @@ export function HomePage() {
             <p className="hero-support">{settingText(heroSetting, "body", "Charging essentials designed to keep up with your everyday.")}</p>
             <div className="hero-actions">
               <Button asChild size="lg" className="hero-primary-action">
-                <Link to="/shop/{-$category}" params={{ category: undefined }} search={{ q: "", sort: "featured" }}>Explore the collection <ArrowUpRight aria-hidden="true" /></Link>
+                <Link to="/shop/{-$category}" params={{}} search={{ q: "", sort: "featured" }}>Explore the collection <ArrowUpRight aria-hidden="true" /></Link>
               </Button>
               <Button asChild variant="outline" size="lg" className="hero-secondary-action">
                 <Link to="/about">Discover AMBLAZE</Link>
@@ -162,7 +162,7 @@ export function HomePage() {
       <section id="brand-intro" className="brand-intro-section">
         <div className="brand-intro-mark">A<span>/</span></div>
         <div className="brand-intro-copy">
-          <p className="eyebrow eyebrow--light">AMBLaze / Everyday essentials</p>
+          <p className="eyebrow eyebrow--light">AMBLAZE / Everyday essentials</p>
           <h2>POWER THAT<br />MOVES WITH YOU.</h2>
           <p>One less thing to think about. Charging essentials made for the rhythm of real life — at your desk, in your bag, and everywhere in between.</p>
           <Link to="/about" className="text-link text-link--light">The AMBLAZE point of view <ArrowRight aria-hidden="true" /></Link>
@@ -233,7 +233,11 @@ export function HomePage() {
                   <p className="eyebrow eyebrow--light">{product.name}</p>
                   <h3>{typeof wattage === "number" ? `${wattage} W` : "Adaptive"}<br />{typeof current === "number" ? `${current} A` : "fast charging"}</h3>
                   <p className="story-product-desc">{product.description}</p>
-                  <Button asChild variant="hero-outline" size="lg">
+                  <Button
+                    asChild
+                    variant="outline"
+                    className="h-12 px-8 rounded-full border-white/20 text-white hover:bg-white/10 transition-all"
+                  >
                     <Link to="/product/$slug" params={{ slug: product.slug }}>Explore this charger <ArrowRight aria-hidden="true" /></Link>
                   </Button>
                 </div>
@@ -296,9 +300,14 @@ export function HomePage() {
       <section className="campaign-section">
         <div className="campaign-copy">
           <p className="eyebrow eyebrow--light">Everyday, uninterrupted</p>
-          <h2>{settingText(campaignSetting, "headline", "YOUR DAY DOESN’T WAIT.")}<br />{settingText(campaignSetting, "subhead", "WHY SHOULD YOUR CHARGER?")}</h2>
+          <h2>{settingText(campaignSetting, "headline", "YOUR DAY DOESN'T WAIT.")}<br />{settingText(campaignSetting, "subhead", "WHY SHOULD YOUR CHARGER?")}</h2>
           <p>Pick the essentials that make sense for your devices and the way you move.</p>
-          <Button asChild variant="hero" size="lg"><ShopLink>Shop the collection <ArrowRight aria-hidden="true" /></ShopLink></Button>
+          <Button
+            asChild
+            className="h-12 px-8 rounded-full bg-[#FF6538] hover:bg-[#FF8A54] text-white font-medium shadow-lg shadow-[#FF6538]/20 transition-all"
+          >
+            <ShopLink>Shop the collection <ArrowRight aria-hidden="true" /></ShopLink>
+          </Button>
         </div>
         <div className="campaign-visual">
           {chargers[2] && <ProductImage product={chargers[2]} />}
@@ -311,7 +320,7 @@ export function HomePage() {
           <p className="eyebrow">Complete your setup</p>
           <h2>YOUR POWER<br />ESSENTIALS,<br />YOUR WAY.</h2>
           <p>Choose a charger and cable that match your device’s connector and charging requirements. Compatibility is not assumed.</p>
-        <div className="setup-actions">
+          <div className="setup-actions">
             <Button asChild size="lg"><Link to="/shop/{-$category}" params={{ category: "chargers" }} search={{ q: "", sort: "featured" }}>Shop chargers <ArrowRight aria-hidden="true" /></Link></Button>
             <Button asChild size="lg" variant="outline"><Link to="/shop/{-$category}" params={{ category: "cables" }} search={{ q: "", sort: "featured" }}>Shop cables</Link></Button>
           </div>
@@ -326,7 +335,12 @@ export function HomePage() {
       <section className="final-cta-section">
         <p className="eyebrow eyebrow--light">AMBLAZE / everyday power</p>
         <h2>STAY CHARGED.<br /><span>STAY IN MOTION.</span></h2>
-        <Button asChild variant="hero" size="lg"><Link to="/shop/{-$category}" params={{ category: undefined }} search={{ q: "", sort: "featured" }}>Shop all products <ArrowRight aria-hidden="true" /></Link></Button>
+        <Button
+          asChild
+          className="h-12 px-8 rounded-full bg-[#FF6538] hover:bg-[#FF8A54] text-white font-medium shadow-lg shadow-[#FF6538]/20 transition-all"
+        >
+          <Link to="/shop/{-$category}" params={{}} search={{ q: "", sort: "featured" }}>Shop all products <ArrowRight aria-hidden="true" /></Link>
+        </Button>
         <span className="final-cta-mark" aria-hidden="true">A.</span>
       </section>
     </main>

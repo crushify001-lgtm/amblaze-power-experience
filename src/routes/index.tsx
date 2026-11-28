@@ -1,23 +1,47 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { HomePage } from "@/components/storefront/home";
+import { productsQueryOptions, publicSettingsQueryOptions } from "@/lib/catalog";
 
-// The home route ships no og:image, so serve-time hosting can inject the
-// project's social preview (explicit og:image or latest screenshot).
 export const Route = createFileRoute("/")({
-  component: Index,
+  loader: async ({ context }) => {
+    await Promise.all([
+      context.queryClient.ensureQueryData(productsQueryOptions),
+      context.queryClient.ensureQueryData(publicSettingsQueryOptions),
+    ]);
+  },
+  head: () => ({
+    meta: [
+      { title: "AMBLAZE | Power Your Everyday — Premium Mobile Charging" },
+      {
+        name: "description",
+        content:
+          "Shop AMBLAZE wall chargers (25W, 65W, 80W) and durable fast-charging cables (Lightning, USB-C PD, 4-in-1) designed for everyday power.",
+      },
+      {
+        property: "og:title",
+        content: "AMBLAZE | Power Your Everyday — Premium Mobile Charging",
+      },
+      {
+        property: "og:description",
+        content:
+          "Shop AMBLAZE wall chargers and fast-charging cables engineered for everyday life.",
+      },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
+      {
+        name: "twitter:title",
+        content: "AMBLAZE | Power Your Everyday — Premium Mobile Charging",
+      },
+      {
+        name: "twitter:description",
+        content:
+          "Shop AMBLAZE wall chargers and fast-charging cables engineered for everyday life.",
+      },
+    ],
+  }),
+  component: IndexPage,
 });
 
-// IMPORTANT: Replace this placeholder. See ./README.md for routing conventions.
-function Index() {
-  return (
-    <div
-      className="flex min-h-screen items-center justify-center"
-      style={{ backgroundColor: "#fcfbf8" }}
-    >
-      <img
-        data-lovable-blank-page-placeholder="REMOVE_THIS"
-        src="https://cdn.gpteng.co/blank-app-v1.svg"
-        alt="Your app will live here!"
-      />
-    </div>
-  );
+function IndexPage() {
+  return <HomePage />;
 }

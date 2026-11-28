@@ -54,10 +54,10 @@ function ShopLink({
   return (
     <Link
       to="/shop/{-$category}"
-      params={{ category }}
+      params={category ? { category } : {}}
       search={SHOP_SEARCH_DEFAULTS}
       className={className ?? "nav-link"}
-      onClick={onClick}
+      {...(onClick ? { onClick } : {})}
     >
       {children}
     </Link>
