@@ -1,46 +1,64 @@
 {
-  "charger-adaptive/charger-adaptive-view-01.jpg": "/__l5e/assets-v1/d827bce4-c22b-41ad-adfb-4aa4620adf0b/charger-adaptive-view-01.jpg",
-  "charger-adaptive/charger-adaptive-view-02.jpg": "/__l5e/assets-v1/4ad99810-26be-428d-b4b7-71ef616e5314/charger-adaptive-view-02.jpg",
-  "charger-adaptive/charger-adaptive-view-03.jpg": "/__l5e/assets-v1/b79301e5-b543-434c-937e-dee7216b444d/charger-adaptive-view-03.jpg",
-  "charger-adaptive/charger-adaptive-view-04.jpg": "/__l5e/assets-v1/93375614-c739-41fb-adec-30b747d10ec5/charger-adaptive-view-04.jpg",
-  "charger-adaptive/charger-adaptive-view-05.jpg": "/__l5e/assets-v1/f62238a1-46b1-4974-b0b6-c3fdf0ac6375/charger-adaptive-view-05.jpg",
-  "charger-25w-pd/charger-25w-pd-view-01.jpg": "/__l5e/assets-v1/1806900b-fd05-4ee1-b6f0-dd18a5587118/charger-25w-pd-view-01.jpg",
-  "charger-25w-pd/charger-25w-pd-view-02.jpg": "/__l5e/assets-v1/da5f3aee-2a61-4670-930c-156c2b61c395/charger-25w-pd-view-02.jpg",
-  "charger-25w-pd/charger-25w-pd-view-03.jpg": "/__l5e/assets-v1/69c37b34-66e0-4c36-8e88-1e5876c6bc50/charger-25w-pd-view-03.jpg",
-  "charger-25w-pd/charger-25w-pd-view-04.jpg": "/__l5e/assets-v1/dff1cd49-cc21-4e89-916e-882c3a4d8715/charger-25w-pd-view-04.jpg",
-  "charger-25w-pd/charger-25w-pd-view-05.jpg": "/__l5e/assets-v1/5ac04210-68e5-441c-b9dd-052ed1164276/charger-25w-pd-view-05.jpg",
-  "charger-80w/charger-80w-view-01.jpg": "/__l5e/assets-v1/a588a0bc-16fe-4ff0-8264-130e8c7987cd/charger-80w-view-01.jpg",
-  "charger-80w/charger-80w-view-02.jpg": "/__l5e/assets-v1/53c77d28-288e-40fb-9b66-480e31445c41/charger-80w-view-02.jpg",
-  "charger-80w/charger-80w-view-03.jpg": "/__l5e/assets-v1/fb713215-92ba-4a9c-a8ac-9074af86bad7/charger-80w-view-03.jpg",
-  "charger-80w/charger-80w-view-04.jpg": "/__l5e/assets-v1/dc423861-6d3a-4cfc-a514-d7c97b3225d1/charger-80w-view-04.jpg",
-  "charger-80w/charger-80w-view-05.jpg": "/__l5e/assets-v1/e5375148-a349-4013-b4ec-379645301011/charger-80w-view-05.jpg",
-  "charger-25w-pd-3a/charger-25w-pd-3a-view-01.jpg": "/__l5e/assets-v1/795bf6a1-2a09-472b-bb21-fc8e4eaaf415/charger-25w-pd-3a-view-01.jpg",
-  "charger-25w-pd-3a/charger-25w-pd-3a-view-02.jpg": "/__l5e/assets-v1/96f887e6-30f0-4829-a0f5-11ee035d6c36/charger-25w-pd-3a-view-02.jpg",
-  "charger-25w-pd-3a/charger-25w-pd-3a-view-03.jpg": "/__l5e/assets-v1/77610c67-0840-4220-908f-2509b2082c1f/charger-25w-pd-3a-view-03.jpg",
-  "charger-25w-pd-3a/charger-25w-pd-3a-view-04.jpg": "/__l5e/assets-v1/11cfd925-83c3-41a7-9e70-a6cf938197b5/charger-25w-pd-3a-view-04.jpg",
-  "charger-25w-pd-3a/charger-25w-pd-3a-view-05.jpg": "/__l5e/assets-v1/be313250-572c-4d92-801a-bdfcd4293f1c/charger-25w-pd-3a-view-05.jpg",
-  "charger-65w/charger-65w-view-01.jpg": "/__l5e/assets-v1/b3d72b0c-937c-49ef-a77c-1aa1d719763c/charger-65w-view-01.jpg",
-  "charger-65w/charger-65w-view-02.jpg": "/__l5e/assets-v1/e7a01c5d-e6f0-4abf-ba1a-e927bd3bcb95/charger-65w-view-02.jpg",
-  "charger-65w/charger-65w-view-03.jpg": "/__l5e/assets-v1/d55f0c2f-d545-45f8-aab5-3ea570dde8c3/charger-65w-view-03.jpg",
-  "charger-65w/charger-65w-view-04.jpg": "/__l5e/assets-v1/2b42c9dd-7c93-4d19-b07c-40fb97abfad1/charger-65w-view-04.jpg",
-  "charger-65w/charger-65w-view-05.jpg": "/__l5e/assets-v1/09ed7aff-f479-4f2f-9661-35f6d8b27172/charger-65w-view-05.jpg",
-  "cable-lightning/cable-lightning-view-01.jpg": "/__l5e/assets-v1/57917a2f-0c73-4c66-8130-d604df12da86/cable-lightning-view-01.jpg",
-  "cable-lightning/cable-lightning-view-02.jpg": "/__l5e/assets-v1/c0206ebb-db77-4d04-9624-86e14ef538bf/cable-lightning-view-02.jpg",
-  "cable-lightning/cable-lightning-view-03.jpg": "/__l5e/assets-v1/be81e05e-7a36-4830-8969-095b9bb955c1/cable-lightning-view-03.jpg",
-  "cable-lightning/cable-lightning-view-05.jpg": "/__l5e/assets-v1/d68bbe25-7b88-4684-88ec-0a089359b7f5/cable-lightning-view-05.jpg",
-  "cable-4-in-1/cable-4-in-1-view-01.jpg": "/__l5e/assets-v1/a82489ea-1aea-400c-b16c-73c5ee832272/cable-4-in-1-view-01.jpg",
-  "cable-4-in-1/cable-4-in-1-view-02.jpg": "/__l5e/assets-v1/d32b3fae-0ab4-4596-95bf-2321855466ce/cable-4-in-1-view-02.jpg",
-  "cable-4-in-1/cable-4-in-1-view-03.jpg": "/__l5e/assets-v1/486f2d0f-e435-4f24-a95d-52fdf7d29657/cable-4-in-1-view-03.jpg",
-  "cable-4-in-1/cable-4-in-1-view-04.jpg": "/__l5e/assets-v1/d6959d49-2480-42d0-9004-26084f2a603e/cable-4-in-1-view-04.jpg",
-  "cable-4-in-1/cable-4-in-1-view-05.jpg": "/__l5e/assets-v1/de6d764d-6ceb-4dc8-b565-83523a160a7b/cable-4-in-1-view-05.jpg",
-  "cable-usb-a-to-c/cable-usb-a-to-c-view-01.jpg": "/__l5e/assets-v1/e4d39013-cc98-4bc8-94ad-a342b1db7fbc/cable-usb-a-to-c-view-01.jpg",
-  "cable-usb-a-to-c/cable-usb-a-to-c-view-02.jpg": "/__l5e/assets-v1/779a135d-36a1-4de0-a6ae-60a65fd15747/cable-usb-a-to-c-view-02.jpg",
-  "cable-usb-a-to-c/cable-usb-a-to-c-view-03.jpg": "/__l5e/assets-v1/5daca488-62f3-413a-ad94-566eb010a505/cable-usb-a-to-c-view-03.jpg",
-  "cable-usb-a-to-c/cable-usb-a-to-c-view-04.jpg": "/__l5e/assets-v1/2e8a7de1-120b-42c9-bf76-bc7a45d2ee6c/cable-usb-a-to-c-view-04.jpg",
-  "cable-usb-a-to-c/cable-usb-a-to-c-view-05.jpg": "/__l5e/assets-v1/106f19a2-dac6-4cba-aa55-f37756b54026/cable-usb-a-to-c-view-05.jpg",
-  "cable-type-c-to-c/cable-type-c-to-c-view-01.jpg": "/__l5e/assets-v1/4effcb90-94d6-43d4-b81f-294b621fcd04/cable-type-c-to-c-view-01.jpg",
-  "cable-type-c-to-c/cable-type-c-to-c-view-02.jpg": "/__l5e/assets-v1/a47084b5-ea36-47c6-b3ee-94c5aa28118a/cable-type-c-to-c-view-02.jpg",
-  "cable-type-c-to-c/cable-type-c-to-c-view-03.jpg": "/__l5e/assets-v1/d61d3149-0929-406f-9441-b87ea5c73fde/cable-type-c-to-c-view-03.jpg",
-  "cable-type-c-to-c/cable-type-c-to-c-view-04.jpg": "/__l5e/assets-v1/5599cb82-8716-4c07-811f-f2bdf19d2326/cable-type-c-to-c-view-04.jpg",
-  "cable-type-c-to-c/cable-type-c-to-c-view-05.jpg": "/__l5e/assets-v1/7f8cf274-5f88-4677-9820-6fd6227c03f3/cable-type-c-to-c-view-05.jpg"
+  "charger-adaptive": [
+    "/products/charger-adaptive/charger-adaptive-view-01.jpg",
+    "/products/charger-adaptive/charger-adaptive-view-02.jpg",
+    "/products/charger-adaptive/charger-adaptive-view-03.jpg",
+    "/products/charger-adaptive/charger-adaptive-view-04.jpg",
+    "/products/charger-adaptive/charger-adaptive-view-05.jpg"
+  ],
+  "charger-25w-pd": [
+    "/products/charger-25w-pd/charger-25w-pd-view-01.jpg",
+    "/products/charger-25w-pd/charger-25w-pd-view-02.jpg",
+    "/products/charger-25w-pd/charger-25w-pd-view-03.jpg",
+    "/products/charger-25w-pd/charger-25w-pd-view-04.jpg",
+    "/products/charger-25w-pd/charger-25w-pd-view-05.jpg"
+  ],
+  "charger-80w": [
+    "/products/charger-80w/charger-80w-view-01.jpg",
+    "/products/charger-80w/charger-80w-view-02.jpg",
+    "/products/charger-80w/charger-80w-view-03.jpg",
+    "/products/charger-80w/charger-80w-view-04.jpg",
+    "/products/charger-80w/charger-80w-view-05.jpg"
+  ],
+  "charger-25w-pd-3a": [
+    "/products/charger-25w-pd-3a/charger-25w-pd-3a-view-01.jpg",
+    "/products/charger-25w-pd-3a/charger-25w-pd-3a-view-02.jpg",
+    "/products/charger-25w-pd-3a/charger-25w-pd-3a-view-03.jpg",
+    "/products/charger-25w-pd-3a/charger-25w-pd-3a-view-04.jpg",
+    "/products/charger-25w-pd-3a/charger-25w-pd-3a-view-05.jpg"
+  ],
+  "charger-65w": [
+    "/products/charger-65w/charger-65w-view-01.jpg",
+    "/products/charger-65w/charger-65w-view-02.jpg",
+    "/products/charger-65w/charger-65w-view-03.jpg",
+    "/products/charger-65w/charger-65w-view-04.jpg",
+    "/products/charger-65w/charger-65w-view-05.jpg"
+  ],
+  "cable-lightning": [
+    "/products/cable-lightning/cable-lightning-view-01.jpg",
+    "/products/cable-lightning/cable-lightning-view-02.jpg",
+    "/products/cable-lightning/cable-lightning-view-03.jpg",
+    "/products/cable-lightning/cable-lightning-view-05.jpg"
+  ],
+  "cable-4-in-1": [
+    "/products/cable-4-in-1/cable-4-in-1-view-01.jpg",
+    "/products/cable-4-in-1/cable-4-in-1-view-02.jpg",
+    "/products/cable-4-in-1/cable-4-in-1-view-03.jpg",
+    "/products/cable-4-in-1/cable-4-in-1-view-04.jpg",
+    "/products/cable-4-in-1/cable-4-in-1-view-05.jpg"
+  ],
+  "cable-usb-a-to-c": [
+    "/products/cable-usb-a-to-c/cable-usb-a-to-c-view-01.jpg",
+    "/products/cable-usb-a-to-c/cable-usb-a-to-c-view-02.jpg",
+    "/products/cable-usb-a-to-c/cable-usb-a-to-c-view-03.jpg",
+    "/products/cable-usb-a-to-c/cable-usb-a-to-c-view-04.jpg",
+    "/products/cable-usb-a-to-c/cable-usb-a-to-c-view-05.jpg"
+  ],
+  "cable-type-c-to-c": [
+    "/products/cable-type-c-to-c/cable-type-c-to-c-view-01.jpg",
+    "/products/cable-type-c-to-c/cable-type-c-to-c-view-02.jpg",
+    "/products/cable-type-c-to-c/cable-type-c-to-c-view-03.jpg",
+    "/products/cable-type-c-to-c/cable-type-c-to-c-view-04.jpg",
+    "/products/cable-type-c-to-c/cable-type-c-to-c-view-05.jpg"
+  ]
 }
