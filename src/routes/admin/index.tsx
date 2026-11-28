@@ -8,7 +8,6 @@ import {
   Package,
   Plus,
   RefreshCw,
-  ShieldAlert,
   ShoppingBag,
   Sparkles,
   Tag,
@@ -28,13 +27,11 @@ import { formatPrice, settingText } from "@/lib/catalog";
 import { useAuth } from "@/components/storefront/app-context";
 import type { PromotionalBanner } from "@/components/storefront/top-banner-slider";
 
-const SUPER_ADMIN_EMAIL = "pokemoncollector288@gmail.com";
-
 export const Route = createFileRoute("/admin/")({
   head: () => ({
     meta: [
-      { title: "Admin Command Center | AMBLAZE" },
-      { name: "description", content: "AMBLAZE store administration command center." },
+      { title: "AMBLAZE" },
+      { name: "robots", content: "noindex, nofollow" },
     ],
   }),
   component: AdminDashboardPage,
@@ -76,17 +73,23 @@ interface BannersTableClient {
   };
 }
 
-function AdminLoadingSkeleton() {
+function StealthNotFound() {
   return (
-    <main className="min-h-[75vh] bg-[#080D19] px-5 py-12 text-white">
-      <div className="mx-auto max-w-[1320px] space-y-6 animate-pulse">
-        <div className="h-10 w-72 rounded-xl bg-white/10" />
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {[1, 2, 3, 4].map((item) => (
-            <div key={item} className="h-28 rounded-2xl border border-[#245FFF]/20 bg-[#101A2D]" />
-          ))}
+    <main className="flex min-h-[70vh] items-center justify-center bg-background px-4">
+      <div className="max-w-md text-center">
+        <h1 className="text-7xl font-bold text-[#080D19]">404</h1>
+        <h2 className="mt-4 text-xl font-semibold text-foreground">Page not found</h2>
+        <p className="mt-2 text-sm text-muted-foreground">
+          The page you&apos;re looking for doesn&apos;t exist or has been moved.
+        </p>
+        <div className="mt-6">
+          <Link
+            to="/"
+            className="inline-flex items-center justify-center rounded-full bg-[#FF6538] px-6 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#FF8A54]"
+          >
+            Go home
+          </Link>
         </div>
-        <div className="h-80 rounded-2xl border border-[#245FFF]/20 bg-[#101A2D]" />
       </div>
     </main>
   );
@@ -96,9 +99,13 @@ function AdminDashboardPage() {
   const { user, loading } = useAuth();
   const queryClient = useQueryClient();
 
+  // Strictly verified server-side via Postgres SECURITY DEFINER RPC + user_roles RLS.
+  // No email or admin secret exists anywhere in client code.
   const adminCheckQuery = useQuery({
-    queryKey: ["admin-role-check", user?.id],
+    queryKey: ["server-admin-role", user?.id],
     enabled: Boolean(user?.id),
+    staleTime: 30_000,
+    retry: false,
     queryFn: async () => {
       if (!user) return false;
       const { data, error } = await supabase.rpc("has_role", {
@@ -106,16 +113,15 @@ function AdminDashboardPage() {
         _user_id: user.id,
       });
       if (error) return false;
-      return Boolean(data);
+      return data === true;
     },
   });
 
-  const isAdmin =
-    user?.email?.toLowerCase() === SUPER_ADMIN_EMAIL || Boolean(adminCheckQuery.data);
+  const isVerifiedAdmin = Boolean(user) && adminCheckQuery.data === true;
 
   const productsQuery = useQuery({
     queryKey: ["admin-products"],
-    enabled: isAdmin,
+    enabled: isVerifiedAdmin,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("products")
@@ -128,7 +134,7 @@ function AdminDashboardPage() {
 
   const ordersQuery = useQuery({
     queryKey: ["admin-orders"],
-    enabled: isAdmin,
+    enabled: isVerifiedAdmin,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("orders")
@@ -141,7 +147,7 @@ function AdminDashboardPage() {
 
   const couponsQuery = useQuery({
     queryKey: ["admin-coupons"],
-    enabled: isAdmin,
+    enabled: isVerifiedAdmin,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("coupons")
@@ -154,7 +160,7 @@ function AdminDashboardPage() {
 
   const bannersQuery = useQuery({
     queryKey: ["admin-banners"],
-    enabled: isAdmin,
+    enabled: isVerifiedAdmin,
     queryFn: async () => {
       const client = supabase as unknown as BannersTableClient;
       const { data, error } = await client
@@ -168,7 +174,7 @@ function AdminDashboardPage() {
 
   const settingsQuery = useQuery({
     queryKey: ["admin-settings"],
-    enabled: isAdmin,
+    enabled: isVerifiedAdmin,
     queryFn: async () => {
       const { data, error } = await supabase.from("site_settings").select("*");
       if (error) throw error;
@@ -197,29 +203,17 @@ function AdminDashboardPage() {
   const [campaignHeadline, setCampaignHeadline] = useState("");
   const [campaignSubhead, setCampaignSubhead] = useState("");
 
-  if (loading || (user && adminCheckQuery.isLoading)) {
-    return <AdminLoadingSkeleton />;
-  }
-
-  if (!user || !isAdmin) {
+  if (loading || (user && adminCheckQuery.isPending)) {
     return (
-      <main className="min-h-[75vh] bg-[#080D19] flex flex-col items-center justify-center p-6 text-center">
-        <ShieldAlert className="w-16 h-16 text-amber-500 mb-4" />
-        <h1 className="font-display text-2xl font-bold tracking-tight uppercase text-white mb-2">
-          Restricted Command Center
-        </h1>
-        <p className="text-[#9FB0CC] max-w-md mb-6 text-sm">
-          Access to store administration is restricted to authorized personnel. Please sign in with
-          your administrator account.
-        </p>
-        <Button
-          asChild
-          className="rounded-full bg-[#FF6538] hover:bg-[#FF8A54] text-white font-semibold px-7"
-        >
-          <Link to="/account">Sign In to Admin Account</Link>
-        </Button>
+      <main className="flex min-h-[70vh] items-center justify-center bg-background px-4">
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#245FFF] border-t-transparent" />
       </main>
     );
+  }
+
+  // Non-admins see a standard 404; no admin UI or data is ever rendered or fetched.
+  if (!isVerifiedAdmin) {
+    return <StealthNotFound />;
   }
 
   const products = productsQuery.data ?? [];
@@ -230,7 +224,8 @@ function AdminDashboardPage() {
 
   const filteredProducts = products.filter((product) => {
     if (stockFilter === "in-stock") return product.stock_qty === null || product.stock_qty > 5;
-    if (stockFilter === "low-stock") return product.stock_qty !== null && product.stock_qty > 0 && product.stock_qty <= 5;
+    if (stockFilter === "low-stock")
+      return product.stock_qty !== null && product.stock_qty > 0 && product.stock_qty <= 5;
     if (stockFilter === "out-of-stock") return product.stock_qty === 0;
     return true;
   });
@@ -281,7 +276,7 @@ function AdminDashboardPage() {
       return;
     }
     if (!data || data.length === 0) {
-      toast.error("Database RLS blocked this update. Run the super-admin SQL migration in Supabase.");
+      toast.error("Update blocked by database RLS policy.");
       return;
     }
     toast.success(`Updated price for ${product.name} to ${formatPrice(Math.round(parsed))}`);
@@ -300,7 +295,6 @@ function AdminDashboardPage() {
     });
 
     if (rpcRes.error) {
-      // Fallback to direct table update if RPC isn't permitted
       const fallback = await supabase
         .from("products")
         .update({ stock_qty: safeQty })
@@ -312,7 +306,7 @@ function AdminDashboardPage() {
         return;
       }
       if (!fallback.data || fallback.data.length === 0) {
-        toast.error("Database RLS blocked stock update. Run the super-admin SQL migration.");
+        toast.error("Stock update blocked by database RLS policy.");
         return;
       }
     } else {
@@ -354,7 +348,7 @@ function AdminDashboardPage() {
       return;
     }
     if (!data || data.length === 0) {
-      toast.error("Database RLS blocked this toggle. Run the super-admin SQL migration.");
+      toast.error("Toggle blocked by database RLS policy.");
       return;
     }
     toast.success(`${product.name} ${field === "is_active" ? "visibility" : "featured"} updated.`);
@@ -376,7 +370,7 @@ function AdminDashboardPage() {
       return;
     }
     if (!data || data.length === 0) {
-      toast.error("Database RLS blocked order update. Run the super-admin SQL migration.");
+      toast.error("Order update blocked by database RLS policy.");
       return;
     }
     toast.success(`Order status updated to ${status}`);
@@ -490,7 +484,7 @@ function AdminDashboardPage() {
       return;
     }
     if (!data || data.length === 0) {
-      toast.error("Database RLS blocked coupon update. Run the super-admin SQL migration.");
+      toast.error("Coupon update blocked by database RLS policy.");
       return;
     }
     toast.success(`Coupon ${coupon.code} ${next ? "activated" : "disabled"}.`);
@@ -530,11 +524,11 @@ function AdminDashboardPage() {
       <div className="mx-auto w-full max-w-[1320px]">
         <div className="mb-8 flex flex-wrap items-end justify-between gap-4 border-b border-[#245FFF]/25 pb-6">
           <div>
-            <p className="eyebrow eyebrow--light">AMBLAZE / SUPER-ADMIN COMMAND CENTER</p>
+            <p className="eyebrow eyebrow--light">AMBLAZE / OPERATIONS</p>
             <h1 className="font-display text-2xl font-bold tracking-tight uppercase text-white sm:text-3xl md:text-4xl">
               Store Operations
             </h1>
-            <p className="mt-1 text-xs text-[#9FB0CC]">Signed in as {user.email}</p>
+            <p className="mt-1 text-xs text-[#9FB0CC]">Verified admin session</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button
