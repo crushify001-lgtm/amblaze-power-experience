@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useRouter } from "@tanstack/react-router";
 import { Heart, Plus, Search, Sparkles } from "lucide-react";
 import { toast } from "sonner";
@@ -57,6 +57,24 @@ function WishlistButton({ product }: { product: CatalogProduct }) {
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    let active = true;
+    if (!user) {
+      setSaved(false);
+      return () => { active = false; };
+    }
+    void supabase
+      .from("wishlists")
+      .select("id")
+      .eq("user_id", user.id)
+      .eq("product_id", product.id)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (active) setSaved(Boolean(data));
+      });
+    return () => { active = false; };
+  }, [product.id, user]);
+
   async function toggleWishlist() {
     if (!user) {
       toast.message("Sign in to save this product.");
@@ -112,7 +130,7 @@ export function ProductCard({ product, index = 0 }: { product: CatalogProduct; i
   }
 
   return (
-    <article className="product-card" style={{ "--card-index": index } as React.CSSProperties}>
+    <article className="product-card" data-index={index % 4}>
       <div className={`product-card-image product-card-image--${category}`}>
         <Link to="/product/$slug" params={{ slug: product.slug }} aria-label={`View ${product.name}`}>
           <ProductImage product={product} />

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { Link } from "@tanstack/react-router";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { ArrowDown, ArrowRight, ArrowUpRight, Zap } from "lucide-react";
@@ -11,10 +11,11 @@ import {
   readSpec,
   settingText,
 } from "@/lib/catalog";
+import type { CatalogProduct } from "@/lib/catalog";
 import { ProductGrid, ProductImage } from "./product";
 import { ShopLink } from "./chrome";
 
-function useStoryMotion(heroRef: React.RefObject<HTMLElement | null>, storyRef: React.RefObject<HTMLElement | null>, railRef: React.RefObject<HTMLDivElement | null>) {
+function useStoryMotion(heroRef: RefObject<HTMLElement | null>, storyRef: RefObject<HTMLElement | null>, railRef: RefObject<HTMLDivElement | null>) {
   useEffect(() => {
     let active = true;
     let cleanup = () => {};
@@ -68,13 +69,14 @@ function useStoryMotion(heroRef: React.RefObject<HTMLElement | null>, storyRef: 
 
           if (railRef.current && window.matchMedia("(min-width: 900px)").matches) {
             const rail = railRef.current;
-            const distance = () => Math.max(0, rail.scrollWidth - rail.parentElement!.clientWidth);
+            const railContainer = rail.parentElement;
+            const distance = () => Math.max(0, rail.scrollWidth - (railContainer?.clientWidth ?? 0));
             if (distance() > 0) {
               gsap.to(rail, {
                 x: () => -distance(),
                 ease: "none",
                 scrollTrigger: {
-                  trigger: rail.parentElement,
+                  trigger: railContainer ?? rail,
                   start: "top top",
                   end: () => `+=${distance()}`,
                   scrub: 0.8,
@@ -121,6 +123,9 @@ export function HomePage() {
   const heroProduct = chargers.find((product) => productImageUrl(product)) ?? products[0];
   const heroSetting = settings["hero"];
   const campaignSetting = settings["campaign"];
+  const heroWords = settingText(heroSetting, "headline", "POWER YOUR EVERYDAY.").split(" ");
+  const heroFirstLine = heroWords.slice(0, 2).join(" ");
+  const heroSecondLine = heroWords.slice(2).join(" ");
 
   return (
     <main>
@@ -128,15 +133,11 @@ export function HomePage() {
         <div className="hero-inner">
           <div className="hero-copy">
             <p className="eyebrow"><span className="eyebrow-line" /> Everyday charging, considered.</p>
-            <h1 id="hero-title">
-              {settingText(heroSetting, "headline", "POWER YOUR EVERYDAY.").split(" ").map((word, index) => (
-                <span key={`${word}-${index}`} className={index === 0 ? "hero-line hero-line--first" : "hero-line"}>{word}</span>
-              ))}
-            </h1>
+            <h1 id="hero-title"><span>{heroFirstLine}</span><span>{heroSecondLine}</span></h1>
             <p className="hero-support">{settingText(heroSetting, "body", "Charging essentials designed to keep up with your everyday.")}</p>
             <div className="hero-actions">
               <Button asChild size="lg" className="hero-primary-action">
-                <ShopLink>Explore the collection <ArrowUpRight aria-hidden="true" /></ShopLink>
+                <Link to="/shop/{-$category}" params={{ category: undefined }} search={{ q: "", sort: "featured" }}>Explore the collection <ArrowUpRight aria-hidden="true" /></Link>
               </Button>
               <Button asChild variant="outline" size="lg" className="hero-secondary-action">
                 <Link to="/about">Discover AMBLAZE</Link>
@@ -260,7 +261,7 @@ export function HomePage() {
                   <th scope="row"><Link to="/product/$slug" params={{ slug: product.slug }}>{product.name}</Link></th>
                   <td>{specLabel(readSpec(product.specifications, "wattage_w"), " W")}</td>
                   <td>{specLabel(readSpec(product.specifications, "output_current_a"), " A")}</td>
-                  <td>{Array.isArray(readSpec(product.specifications, "ports")) ? (readSpec(product.specifications, "ports") as Json[]).map(String).join(" + ") : "Not listed"}</td>
+                  <td>{formatPorts(readSpec(product.specifications, "ports"))}</td>
                   <td><Link to="/product/$slug" params={{ slug: product.slug }} className="table-arrow" aria-label={`View ${product.name}`}><ArrowUpRight aria-hidden="true" /></Link></td>
                 </tr>
               ))}
@@ -310,9 +311,9 @@ export function HomePage() {
           <p className="eyebrow">Complete your setup</p>
           <h2>YOUR POWER<br />ESSENTIALS,<br />YOUR WAY.</h2>
           <p>Choose a charger and cable that match your device’s connector and charging requirements. Compatibility is not assumed.</p>
-          <div className="setup-actions">
-            <Button asChild size="lg"><ShopLink category="chargers">Shop chargers <ArrowRight aria-hidden="true" /></ShopLink></Button>
-            <Button asChild size="lg" variant="outline"><ShopLink category="cables">Shop cables</ShopLink></Button>
+        <div className="setup-actions">
+            <Button asChild size="lg"><Link to="/shop/{-$category}" params={{ category: "chargers" }} search={{ q: "", sort: "featured" }}>Shop chargers <ArrowRight aria-hidden="true" /></Link></Button>
+            <Button asChild size="lg" variant="outline"><Link to="/shop/{-$category}" params={{ category: "cables" }} search={{ q: "", sort: "featured" }}>Shop cables</Link></Button>
           </div>
         </div>
         <div className="setup-products">
@@ -325,11 +326,15 @@ export function HomePage() {
       <section className="final-cta-section">
         <p className="eyebrow eyebrow--light">AMBLAZE / everyday power</p>
         <h2>STAY CHARGED.<br /><span>STAY IN MOTION.</span></h2>
-        <Button asChild variant="hero" size="lg"><ShopLink>Shop all products <ArrowRight aria-hidden="true" /></ShopLink></Button>
+        <Button asChild variant="hero" size="lg"><Link to="/shop/{-$category}" params={{ category: undefined }} search={{ q: "", sort: "featured" }}>Shop all products <ArrowRight aria-hidden="true" /></Link></Button>
         <span className="final-cta-mark" aria-hidden="true">A.</span>
       </section>
     </main>
   );
+}
+
+function formatPorts(value: ReturnType<typeof readSpec>): string {
+  return Array.isArray(value) ? value.map(String).join(" + ") : "Not listed";
 }
 
 function productImageUrl(product: CatalogProduct): boolean {

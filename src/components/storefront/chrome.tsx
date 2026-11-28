@@ -1,16 +1,15 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowDownRight,
   ArrowRight,
-  Bag,
   Minus,
   Plus,
   Search,
+  ShoppingBag,
   Sparkles,
   UserRound,
-  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -41,13 +40,24 @@ import { useAuth, useCart } from "./app-context";
 
 const SHOP_SEARCH_DEFAULTS = { q: "", sort: "featured" };
 
-function ShopLink({ category, children }: { category?: string; children: React.ReactNode }) {
+function ShopLink({
+  category,
+  children,
+  className,
+  onClick,
+}: {
+  category?: string;
+  children: ReactNode;
+  className?: string;
+  onClick?: () => void;
+}) {
   return (
     <Link
       to="/shop/{-$category}"
       params={{ category }}
       search={SHOP_SEARCH_DEFAULTS}
-      className="nav-link"
+      className={className ?? "nav-link"}
+      onClick={onClick}
     >
       {children}
     </Link>
@@ -104,10 +114,8 @@ function SearchOverlay({ open, onOpenChange }: { open: boolean; onOpenChange: (o
             <p className="empty-inline">No products match “{query}”. Try a connector or wattage.</p>
           )}
         </div>
-        <ShopLink>
-          <span className="search-all-link" onClick={() => onOpenChange(false)}>
-            Browse all products <ArrowRight aria-hidden="true" />
-          </span>
+        <ShopLink className="search-all-link" onClick={() => onOpenChange(false)}>
+          Browse all products <ArrowRight aria-hidden="true" />
         </ShopLink>
       </DialogContent>
     </Dialog>
@@ -223,7 +231,7 @@ function SiteHeader() {
               <Link to="/account"><UserRound aria-hidden="true" /></Link>
             </Button>
             <Button type="button" variant="ghost" size="icon" className="bag-button" aria-label={`Open bag, ${itemCount} items`} title="Open bag" onClick={() => setCartOpen(true)}>
-              <Bag aria-hidden="true" />
+              <ShoppingBag aria-hidden="true" />
               {itemCount > 0 && <span className="bag-count" aria-hidden="true">{itemCount > 9 ? "9+" : itemCount}</span>}
             </Button>
           </div>
@@ -236,16 +244,16 @@ function SiteHeader() {
             <SheetDescription>Power your everyday.</SheetDescription>
           </SheetHeader>
           <nav className="mobile-nav-links" aria-label="Mobile navigation">
-            <ShopLink><span onClick={() => setMobileOpen(false)}>Shop all</span></ShopLink>
-            <ShopLink category="chargers"><span onClick={() => setMobileOpen(false)}>Chargers</span></ShopLink>
-            <ShopLink category="cables"><span onClick={() => setMobileOpen(false)}>Cables</span></ShopLink>
+            <ShopLink onClick={() => setMobileOpen(false)}>Shop all</ShopLink>
+            <ShopLink category="chargers" onClick={() => setMobileOpen(false)}>Chargers</ShopLink>
+            <ShopLink category="cables" onClick={() => setMobileOpen(false)}>Cables</ShopLink>
             <Link to="/about" onClick={() => setMobileOpen(false)}>Our story <ArrowRight aria-hidden="true" /></Link>
             <Link to="/contact" onClick={() => setMobileOpen(false)}>Contact <ArrowRight aria-hidden="true" /></Link>
             <Link to="/faq" onClick={() => setMobileOpen(false)}>FAQ <ArrowRight aria-hidden="true" /></Link>
           </nav>
           <div className="mobile-nav-bottom">
             <Button asChild variant="outline" className="w-full" onClick={() => setMobileOpen(false)}><Link to="/account">Account <UserRound aria-hidden="true" /></Link></Button>
-            <Button type="button" className="w-full" onClick={() => { setMobileOpen(false); setCartOpen(true); }}>Open bag <Bag aria-hidden="true" /></Button>
+            <Button type="button" className="w-full" onClick={() => { setMobileOpen(false); setCartOpen(true); }}>Open bag <ShoppingBag aria-hidden="true" /></Button>
           </div>
         </SheetContent>
       </Sheet>
@@ -330,7 +338,7 @@ function SiteFooter() {
   );
 }
 
-export function StorefrontChrome({ children }: { children: React.ReactNode }) {
+export function StorefrontChrome({ children }: { children: ReactNode }) {
   return (
     <div className="app-shell">
       <SiteHeader />
