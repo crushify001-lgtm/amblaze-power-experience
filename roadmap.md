@@ -4,3 +4,4 @@
 - [ ] Connect Cloud persistence, authentication, and owner/admin safeguards without a payment gateway.
 - [ ] Test core flows and preview layouts on mobile and desktop; resolve observed issues.
 - Account decision: use authentication accounts without a separate profiles table; keep any saved delivery-address records in their own table.
+- [ ] Keep original product media publicly viewable through managed project assets; the Cloud upload bucket must remain private because the workspace blocked public buckets.
