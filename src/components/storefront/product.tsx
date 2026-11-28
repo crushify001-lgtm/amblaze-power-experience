@@ -15,16 +15,51 @@ import { supabase } from "@/integrations/supabase/client";
 import { formatPrice, productImage, productCategory, readSpec, type CatalogProduct } from "@/lib/catalog";
 import { useAuth, useCart } from "./app-context";
 
-export function ProductImage({ product, priority = false }: { product: CatalogProduct; priority?: boolean }) {
-  const image = productImage(product);
+export function ProductImage({
+  product,
+  priority = false,
+  enableHoverSwap = false,
+}: {
+  product: CatalogProduct;
+  priority?: boolean;
+  enableHoverSwap?: boolean;
+}) {
+  const primary = productImage(product);
+  const secondary = enableHoverSwap
+    ? product.product_images.find((entry) => entry.image_url && entry.image_url !== primary)?.image_url ?? null
+    : null;
   const alt = product.product_images.find((entry) => entry.image_url)?.alt_text ?? product.name;
 
   return (
-    <div className="product-image-frame">
-      {image ? (
-        <img src={image} alt={alt} loading={priority ? "eager" : "lazy"} />
+    <div className="product-image-frame relative">
+      {primary ? (
+        <>
+          <img
+            src={primary}
+            alt={alt}
+            loading={priority ? "eager" : "lazy"}
+            className={
+              secondary
+                ? "transition-opacity duration-300 md:group-hover/card:opacity-0"
+                : undefined
+            }
+          />
+          {secondary && (
+            <img
+              src={secondary}
+              alt={`${product.name} alternate angle`}
+              loading="lazy"
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 hidden h-full w-full object-contain opacity-0 transition-opacity duration-300 md:block md:group-hover/card:opacity-100"
+            />
+          )}
+        </>
       ) : (
-        <div className="product-photo-pending" role="img" aria-label={`${product.name} product photo pending`}>
+        <div
+          className="product-photo-pending"
+          role="img"
+          aria-label={`${product.name} product photo pending`}
+        >
           <Sparkles aria-hidden="true" />
           <span>Product photo pending</span>
         </div>
@@ -61,7 +96,9 @@ function WishlistButton({ product }: { product: CatalogProduct }) {
     let active = true;
     if (!user) {
       setSaved(false);
-      return () => { active = false; };
+      return () => {
+        active = false;
+      };
     }
     void supabase
       .from("wishlists")
@@ -72,7 +109,9 @@ function WishlistButton({ product }: { product: CatalogProduct }) {
       .then(({ data }) => {
         if (active) setSaved(Boolean(data));
       });
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [product.id, user]);
 
   async function toggleWishlist() {
@@ -130,25 +169,44 @@ export function ProductCard({ product, index = 0 }: { product: CatalogProduct; i
   }
 
   return (
-    <article className="product-card" data-index={index % 4}>
+    <article className="product-card group/card" data-index={index % 4}>
       <div className={`product-card-image product-card-image--${category}`}>
         <Link to="/product/$slug" params={{ slug: product.slug }} aria-label={`View ${product.name}`}>
-          <ProductImage product={product} />
+          <ProductImage product={product} enableHoverSwap />
         </Link>
         <div className="product-card-actions">
           <WishlistButton product={product} />
-          <Button type="button" variant="secondary" size="icon" aria-label={`Quick view ${product.name}`} title="Quick view" onClick={() => setQuickViewOpen(true)}>
+          <Button
+            type="button"
+            variant="secondary"
+            size="icon"
+            aria-label={`Quick view ${product.name}`}
+            title="Quick view"
+            onClick={() => setQuickViewOpen(true)}
+          >
             <Search aria-hidden="true" />
           </Button>
         </div>
-        {product.stock_qty === null && <Badge variant="outline" className="availability-badge">Stock to confirm</Badge>}
-        {product.stock_qty === 0 && <Badge variant="outline" className="availability-badge">Out of stock</Badge>}
+        {product.stock_qty === null && (
+          <Badge variant="outline" className="availability-badge">
+            Stock to confirm
+          </Badge>
+        )}
+        {product.stock_qty === 0 && (
+          <Badge variant="outline" className="availability-badge">
+            Out of stock
+          </Badge>
+        )}
       </div>
       <div className="product-card-details">
         <p className="product-card-category">{category === "chargers" ? "CHARGER" : "CABLE"}</p>
-        <Link to="/product/$slug" params={{ slug: product.slug }} className="product-card-title">{product.name}</Link>
+        <Link to="/product/$slug" params={{ slug: product.slug }} className="product-card-title">
+          {product.name}
+        </Link>
         <div className="product-card-highlights">
-          {highlights.map((highlight) => <span key={highlight}>{highlight}</span>)}
+          {highlights.map((highlight) => (
+            <span key={highlight}>{highlight}</span>
+          ))}
         </div>
         <div className="product-card-footer">
           <strong>{formatPrice(product.price_inr)}</strong>
@@ -159,7 +217,9 @@ export function ProductCard({ product, index = 0 }: { product: CatalogProduct; i
       </div>
       <Dialog open={quickViewOpen} onOpenChange={setQuickViewOpen}>
         <DialogContent className="quick-view-dialog">
-          <div className="quick-view-image"><ProductImage product={product} /></div>
+          <div className="quick-view-image">
+            <ProductImage product={product} />
+          </div>
           <div className="quick-view-copy">
             <DialogHeader>
               <p className="eyebrow">{category === "chargers" ? "CHARGER" : "CABLE"}</p>
@@ -168,13 +228,27 @@ export function ProductCard({ product, index = 0 }: { product: CatalogProduct; i
             </DialogHeader>
             <strong className="quick-view-price">{formatPrice(product.price_inr)}</strong>
             <div className="quick-view-facts">
-              {highlights.map((highlight) => <span key={highlight}>{highlight}</span>)}
+              {highlights.map((highlight) => (
+                <span key={highlight}>{highlight}</span>
+              ))}
             </div>
-            {product.stock_qty === null && <p className="inventory-note">Availability is awaiting a confirmed stock count.</p>}
+            {product.stock_qty === null && (
+              <p className="inventory-note">Availability is awaiting a confirmed stock count.</p>
+            )}
             <div className="quick-view-buttons">
-              <Button type="button" size="lg" disabled={product.stock_qty === 0} onClick={addProduct}>Add to bag <Plus aria-hidden="true" /></Button>
-              <Button asChild type="button" size="lg" variant="outline" onClick={() => setQuickViewOpen(false)}>
-                <Link to="/product/$slug" params={{ slug: product.slug }}>Product details</Link>
+              <Button type="button" size="lg" disabled={product.stock_qty === 0} onClick={addProduct}>
+                Add to bag <Plus aria-hidden="true" />
+              </Button>
+              <Button
+                asChild
+                type="button"
+                size="lg"
+                variant="outline"
+                onClick={() => setQuickViewOpen(false)}
+              >
+                <Link to="/product/$slug" params={{ slug: product.slug }}>
+                  Product details
+                </Link>
               </Button>
             </div>
           </div>
@@ -184,7 +258,19 @@ export function ProductCard({ product, index = 0 }: { product: CatalogProduct; i
   );
 }
 
-export function ProductGrid({ products, emptyMessage = "No products match those filters." }: { products: CatalogProduct[]; emptyMessage?: string }) {
+export function ProductGrid({
+  products,
+  emptyMessage = "No products match those filters.",
+}: {
+  products: CatalogProduct[];
+  emptyMessage?: string;
+}) {
   if (products.length === 0) return <p className="empty-results">{emptyMessage}</p>;
-  return <div className="product-grid">{products.map((product, index) => <ProductCard key={product.id} product={product} index={index} />)}</div>;
+  return (
+    <div className="product-grid">
+      {products.map((product, index) => (
+        <ProductCard key={product.id} product={product} index={index} />
+      ))}
+    </div>
+  );
 }
