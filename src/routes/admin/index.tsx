@@ -1,7 +1,19 @@
 import { useState, type FormEvent } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, IndianRupee, Megaphone, Package, ShieldAlert, ShoppingBag, Tag } from "lucide-react";
+import {
+  AlertTriangle,
+  IndianRupee,
+  Megaphone,
+  Package,
+  Plus,
+  ShieldAlert,
+  ShoppingBag,
+  Sparkles,
+  Tag,
+  Trash2,
+  TrendingUp,
+} from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,12 +25,15 @@ import { supabase } from "@/integrations/supabase/client";
 import type { Database, Tables } from "@/integrations/supabase/types";
 import { formatPrice, settingText } from "@/lib/catalog";
 import { useAuth } from "@/components/storefront/app-context";
+import type { PromotionalBanner } from "@/components/storefront/top-banner-slider";
+
+const SUPER_ADMIN_EMAIL = "pokemoncollector288@gmail.com";
 
 export const Route = createFileRoute("/admin/")({
   head: () => ({
     meta: [
-      { title: "Store Admin | AMBLAZE" },
-      { name: "description", content: "AMBLAZE store administration dashboard." },
+      { title: "Admin Command Center | AMBLAZE" },
+      { name: "description", content: "AMBLAZE store administration command center." },
     ],
   }),
   component: AdminDashboardPage,
@@ -26,6 +41,7 @@ export const Route = createFileRoute("/admin/")({
 
 type OrderStatus = Database["public"]["Enums"]["order_status"];
 type DiscountType = Database["public"]["Enums"]["discount_type"];
+type StockFilter = "all" | "in-stock" | "low-stock" | "out-of-stock";
 
 const ORDER_STATUSES: readonly OrderStatus[] = [
   "placed",
@@ -34,6 +50,46 @@ const ORDER_STATUSES: readonly OrderStatus[] = [
   "delivered",
   "cancelled",
 ];
+
+const BANNER_GRADIENT_PRESETS = [
+  { label: "Cobalt Glow", value: "from-[#080D19] via-[#101A2D] to-[#245FFF]/35" },
+  { label: "Hyper Orange", value: "from-[#080D19] via-[#1B1328] to-[#FF6538]/30" },
+  { label: "Electric Cyan", value: "from-[#080D19] via-[#0F213D] to-[#4789FF]/30" },
+] as const;
+
+interface BannersTableClient {
+  from: (table: string) => {
+    select: (cols: string) => {
+      order: (col: string, opts: { ascending: boolean }) => Promise<{
+        data: PromotionalBanner[] | null;
+        error: { message: string } | null;
+      }>;
+    };
+    insert: (row: Omit<PromotionalBanner, "id">) => Promise<{ error: { message: string } | null }>;
+    update: (patch: Partial<PromotionalBanner>) => {
+      eq: (col: string, val: string) => Promise<{ error: { message: string } | null }>;
+    };
+    delete: () => {
+      eq: (col: string, val: string) => Promise<{ error: { message: string } | null }>;
+    };
+  };
+}
+
+function AdminLoadingSkeleton() {
+  return (
+    <main className="min-h-[75vh] bg-[#080D19] px-5 py-12 text-white">
+      <div className="mx-auto max-w-[1320px] space-y-6 animate-pulse">
+        <div className="h-10 w-72 rounded-xl bg-white/10" />
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {[1, 2, 3, 4].map((item) => (
+            <div key={item} className="h-28 rounded-2xl border border-[#245FFF]/20 bg-[#101A2D]" />
+          ))}
+        </div>
+        <div className="h-80 rounded-2xl border border-[#245FFF]/20 bg-[#101A2D]" />
+      </div>
+    </main>
+  );
+}
 
 function AdminDashboardPage() {
   const { user, loading } = useAuth();
@@ -53,7 +109,8 @@ function AdminDashboardPage() {
     },
   });
 
-  const isAdmin = Boolean(adminCheckQuery.data);
+  const isAdmin =
+    user?.email?.toLowerCase() === SUPER_ADMIN_EMAIL || Boolean(adminCheckQuery.data);
 
   const productsQuery = useQuery({
     queryKey: ["admin-products"],
@@ -94,6 +151,20 @@ function AdminDashboardPage() {
     },
   });
 
+  const bannersQuery = useQuery({
+    queryKey: ["admin-banners"],
+    enabled: isAdmin,
+    queryFn: async () => {
+      const client = supabase as unknown as BannersTableClient;
+      const { data, error } = await client
+        .from("promotional_banners")
+        .select("*")
+        .order("sort_order", { ascending: true });
+      if (error) return [];
+      return data ?? [];
+    },
+  });
+
   const settingsQuery = useQuery({
     queryKey: ["admin-settings"],
     enabled: isAdmin,
@@ -104,6 +175,7 @@ function AdminDashboardPage() {
     },
   });
 
+  const [stockFilter, setStockFilter] = useState<StockFilter>("all");
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
   const [stockDrafts, setStockDrafts] = useState<Record<string, string>>({});
 
@@ -113,29 +185,36 @@ function AdminDashboardPage() {
   const [couponMinOrder, setCouponMinOrder] = useState("0");
   const [couponExpiry, setCouponExpiry] = useState("");
 
-  const [announcementText, setAnnouncementText] = useState("");
+  const [bannerBadge, setBannerBadge] = useState("⚡ FLASH DEAL");
+  const [bannerHeadline, setBannerHeadline] = useState("");
+  const [bannerSubtext, setBannerSubtext] = useState("");
+  const [bannerCtaLabel, setBannerCtaLabel] = useState("Shop Now");
+  const [bannerCtaLink, setBannerCtaLink] = useState("/shop");
+  const [bannerGradient, setBannerGradient] = useState<string>(BANNER_GRADIENT_PRESETS[0].value);
+
   const [campaignHeadline, setCampaignHeadline] = useState("");
   const [campaignSubhead, setCampaignSubhead] = useState("");
 
-  if (loading || (user && adminCheckQuery.isPending)) {
-    return (
-      <main className="mx-auto w-full max-w-[1100px] px-5 py-16 text-center text-sm text-muted-foreground">
-        Verifying store access...
-      </main>
-    );
+  if (loading || (user && adminCheckQuery.isLoading)) {
+    return <AdminLoadingSkeleton />;
   }
 
   if (!user || !isAdmin) {
     return (
-      <main className="mx-auto w-full max-w-[560px] px-5 py-16 text-center">
-        <ShieldAlert className="mx-auto mb-3 h-10 w-10 text-[#FF6538]" />
-        <h1 className="text-2xl font-bold text-[#080D19]">Admin Access Required</h1>
-        <p className="mt-2 text-sm text-muted-foreground">
-          Sign in with an authorized AMBLAZE admin account to manage products, orders, coupons, and
-          store settings.
+      <main className="min-h-[75vh] bg-[#080D19] flex flex-col items-center justify-center p-6 text-center">
+        <ShieldAlert className="w-16 h-16 text-amber-500 mb-4" />
+        <h1 className="font-display text-2xl font-bold tracking-tight uppercase text-white mb-2">
+          Restricted Command Center
+        </h1>
+        <p className="text-[#9FB0CC] max-w-md mb-6 text-sm">
+          Access to store administration is restricted to authorized personnel. Please sign in with
+          your administrator account.
         </p>
-        <Button asChild className="mt-6 rounded-full bg-[#080D19] text-white">
-          <Link to="/account">Go to Account Sign In</Link>
+        <Button
+          asChild
+          className="rounded-full bg-[#FF6538] hover:bg-[#FF8A54] text-white font-semibold px-7"
+        >
+          <Link to="/account">Sign In to Admin Account</Link>
         </Button>
       </main>
     );
@@ -144,15 +223,27 @@ function AdminDashboardPage() {
   const products = productsQuery.data ?? [];
   const orders = ordersQuery.data ?? [];
   const coupons = couponsQuery.data ?? [];
+  const banners = bannersQuery.data ?? [];
   const settings = settingsQuery.data ?? [];
 
-  const lowStockCount = products.filter((p) => p.stock_qty !== null && p.stock_qty <= 5).length;
-  const activeOrdersCount = orders.filter(
-    (o) => o.status !== "delivered" && o.status !== "cancelled",
+  const filteredProducts = products.filter((product) => {
+    if (stockFilter === "in-stock") return product.stock_qty === null || product.stock_qty > 5;
+    if (stockFilter === "low-stock") return product.stock_qty !== null && product.stock_qty > 0 && product.stock_qty <= 5;
+    if (stockFilter === "out-of-stock") return product.stock_qty === 0;
+    return true;
+  });
+
+  const nonCancelledOrders = orders.filter((o) => o.status !== "cancelled");
+  const pendingFulfillment = orders.filter(
+    (o) => o.status === "placed" || o.status === "processing",
   ).length;
-  const totalRevenue = orders
-    .filter((o) => o.status !== "cancelled")
-    .reduce((sum, o) => sum + (o.total_inr ?? o.subtotal_inr), 0);
+  const lowStockCount = products.filter((p) => p.stock_qty !== null && p.stock_qty <= 5).length;
+  const totalRevenue = nonCancelledOrders.reduce(
+    (sum, o) => sum + (o.total_inr ?? o.subtotal_inr),
+    0,
+  );
+  const averageOrderValue =
+    nonCancelledOrders.length > 0 ? Math.round(totalRevenue / nonCancelledOrders.length) : 0;
 
   async function saveProductPrice(product: Tables<"products">) {
     const raw = priceDrafts[product.id];
@@ -174,6 +265,23 @@ function AdminDashboardPage() {
     await queryClient.invalidateQueries({ queryKey: ["catalog", "products"] });
   }
 
+  async function setProductStockExact(product: Tables<"products">, nextQty: number, reason: string) {
+    const safeQty = Math.max(0, Math.round(nextQty));
+    const { error } = await supabase.rpc("set_product_stock", {
+      _product_id: product.id,
+      _quantity: safeQty,
+      _reason: reason,
+    });
+    if (error) {
+      toast.error("Couldn't update stock count.");
+      return;
+    }
+    setStockDrafts((prev) => ({ ...prev, [product.id]: String(safeQty) }));
+    toast.success(`Stock for ${product.name} set to ${safeQty}`);
+    await queryClient.invalidateQueries({ queryKey: ["admin-products"] });
+    await queryClient.invalidateQueries({ queryKey: ["catalog", "products"] });
+  }
+
   async function saveProductStock(product: Tables<"products">) {
     const raw = stockDrafts[product.id];
     const parsed = Number(raw);
@@ -181,18 +289,7 @@ function AdminDashboardPage() {
       toast.error("Enter a valid non-negative integer stock count.");
       return;
     }
-    const { error } = await supabase.rpc("set_product_stock", {
-      _product_id: product.id,
-      _quantity: parsed,
-      _reason: "Admin dashboard stock update",
-    });
-    if (error) {
-      toast.error("Couldn't update stock count.");
-      return;
-    }
-    toast.success(`Stock updated for ${product.name}`);
-    await queryClient.invalidateQueries({ queryKey: ["admin-products"] });
-    await queryClient.invalidateQueries({ queryKey: ["catalog", "products"] });
+    await setProductStockExact(product, parsed, "Admin dashboard inline stock edit");
   }
 
   async function toggleProductFlag(
@@ -200,10 +297,8 @@ function AdminDashboardPage() {
     field: "is_active" | "is_featured",
     value: boolean,
   ) {
-    const { error } = await supabase
-      .from("products")
-      .update({ [field]: value })
-      .eq("id", product.id);
+    const payload = field === "is_active" ? { is_active: value } : { is_featured: value };
+    const { error } = await supabase.from("products").update(payload).eq("id", product.id);
     if (error) {
       toast.error("Couldn't update product flag.");
       return;
@@ -218,8 +313,62 @@ function AdminDashboardPage() {
       toast.error("Couldn't update order status.");
       return;
     }
-    toast.success(`Order updated to ${status}`);
+    toast.success(`Order status updated to ${status}`);
     await queryClient.invalidateQueries({ queryKey: ["admin-orders"] });
+  }
+
+  async function createBanner(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!bannerHeadline.trim()) {
+      toast.error("Enter a banner headline.");
+      return;
+    }
+    const client = supabase as unknown as BannersTableClient;
+    const { error } = await client.from("promotional_banners").insert({
+      badge_text: bannerBadge.trim() || null,
+      headline: bannerHeadline.trim(),
+      subtext: bannerSubtext.trim() || null,
+      cta_label: bannerCtaLabel.trim() || null,
+      cta_link: bannerCtaLink.trim() || "/shop",
+      bg_gradient: bannerGradient,
+      is_active: true,
+      sort_order: banners.length,
+    });
+    if (error) {
+      toast.error("Couldn't add banner. Ensure the promotional_banners migration has been applied.");
+      return;
+    }
+    setBannerHeadline("");
+    setBannerSubtext("");
+    toast.success("Promotional banner added!");
+    await queryClient.invalidateQueries({ queryKey: ["admin-banners"] });
+    await queryClient.invalidateQueries({ queryKey: ["catalog", "promotional-banners"] });
+  }
+
+  async function toggleBanner(banner: PromotionalBanner, isActive: boolean) {
+    const client = supabase as unknown as BannersTableClient;
+    const { error } = await client
+      .from("promotional_banners")
+      .update({ is_active: isActive })
+      .eq("id", banner.id);
+    if (error) {
+      toast.error("Couldn't toggle banner.");
+      return;
+    }
+    await queryClient.invalidateQueries({ queryKey: ["admin-banners"] });
+    await queryClient.invalidateQueries({ queryKey: ["catalog", "promotional-banners"] });
+  }
+
+  async function deleteBanner(id: string) {
+    const client = supabase as unknown as BannersTableClient;
+    const { error } = await client.from("promotional_banners").delete().eq("id", id);
+    if (error) {
+      toast.error("Couldn't delete banner.");
+      return;
+    }
+    toast.success("Banner removed.");
+    await queryClient.invalidateQueries({ queryKey: ["admin-banners"] });
+    await queryClient.invalidateQueries({ queryKey: ["catalog", "promotional-banners"] });
   }
 
   async function createCoupon(event: FormEvent<HTMLFormElement>) {
@@ -260,324 +409,550 @@ function AdminDashboardPage() {
     await queryClient.invalidateQueries({ queryKey: ["admin-coupons"] });
   }
 
-  async function saveMarketing(event: FormEvent<HTMLFormElement>) {
+  async function saveCampaignCopy(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const currentAnnouncement = settings.find((s) => s.setting_key === "announcement_bar")?.value;
     const currentCampaign = settings.find((s) => s.setting_key === "campaign")?.value;
-
-    const nextAnnouncementText =
-      announcementText.trim() ||
-      settingText(currentAnnouncement, "text", "YOUR EVERYDAY POWER UPGRADE STARTS HERE.");
     const nextHeadline =
       campaignHeadline.trim() || settingText(currentCampaign, "headline", "YOUR DAY DOESN'T WAIT.");
     const nextSubhead =
-      campaignSubhead.trim() ||
-      settingText(currentCampaign, "subhead", "WHY SHOULD YOUR CHARGER?");
+      campaignSubhead.trim() || settingText(currentCampaign, "subhead", "WHY SHOULD YOUR CHARGER?");
 
-    const [aRes, cRes] = await Promise.all([
-      supabase.from("site_settings").upsert(
-        {
-          setting_key: "announcement_bar",
-          is_public: true,
-          value: { enabled: true, text: nextAnnouncementText },
-        },
-        { onConflict: "setting_key" },
-      ),
-      supabase.from("site_settings").upsert(
-        {
-          setting_key: "campaign",
-          is_public: true,
-          value: { headline: nextHeadline, subhead: nextSubhead },
-        },
-        { onConflict: "setting_key" },
-      ),
-    ]);
+    const { error } = await supabase.from("site_settings").upsert(
+      {
+        setting_key: "campaign",
+        is_public: true,
+        value: { headline: nextHeadline, subhead: nextSubhead },
+      },
+      { onConflict: "setting_key" },
+    );
 
-    if (aRes.error || cRes.error) {
-      toast.error("Couldn't save marketing settings.");
+    if (error) {
+      toast.error("Couldn't update campaign copy.");
       return;
     }
-    toast.success("Storefront announcement & campaign copy updated.");
+    toast.success("Homepage campaign copy updated.");
     await queryClient.invalidateQueries({ queryKey: ["admin-settings"] });
     await queryClient.invalidateQueries({ queryKey: ["catalog", "public-settings"] });
   }
 
   return (
-    <main className="mx-auto w-full max-w-[1320px] px-5 py-10 md:py-14">
-      <div className="mb-8 border-b border-border pb-6">
-        <p className="eyebrow">AMBLAZE / ADMIN</p>
-        <h1 className="text-3xl font-bold text-[#080D19]">Store Dashboard</h1>
-      </div>
-
-      <section className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-2xl border border-border bg-white p-5">
-          <Package className="h-5 w-5 text-[#245FFF]" />
-          <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Total Products
-          </p>
-          <strong className="mt-1 block font-display text-2xl text-[#080D19]">
-            {products.length}
-          </strong>
-        </div>
-        <div className="rounded-2xl border border-border bg-white p-5">
-          <ShoppingBag className="h-5 w-5 text-[#FF6538]" />
-          <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Active Orders
-          </p>
-          <strong className="mt-1 block font-display text-2xl text-[#080D19]">
-            {activeOrdersCount}
-          </strong>
-        </div>
-        <div className="rounded-2xl border border-border bg-white p-5">
-          <AlertTriangle className="h-5 w-5 text-amber-500" />
-          <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Low Stock Alerts
-          </p>
-          <strong className="mt-1 block font-display text-2xl text-[#080D19]">
-            {lowStockCount}
-          </strong>
-        </div>
-        <div className="rounded-2xl border border-border bg-white p-5">
-          <IndianRupee className="h-5 w-5 text-emerald-600" />
-          <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Order Value (Incl. Drafts)
-          </p>
-          <strong className="mt-1 block font-display text-2xl text-[#080D19]">
-            {formatPrice(totalRevenue)}
-          </strong>
-        </div>
-      </section>
-
-      <Tabs defaultValue="products">
-        <TabsList className="flex flex-wrap h-auto gap-1">
-          <TabsTrigger value="products">Products</TabsTrigger>
-          <TabsTrigger value="orders">Orders</TabsTrigger>
-          <TabsTrigger value="coupons">Coupons</TabsTrigger>
-          <TabsTrigger value="marketing">Marketing</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="products" className="mt-6 space-y-4">
-          {products.map((product) => (
-            <div
-              key={product.id}
-              className="grid grid-cols-1 gap-4 rounded-2xl border border-border bg-white p-5 lg:grid-cols-12 lg:items-center"
-            >
-              <div className="lg:col-span-4">
-                <p className="font-semibold text-[#080D19]">{product.name}</p>
-                <p className="text-xs text-muted-foreground">{product.slug}</p>
-              </div>
-              <div className="flex items-center gap-2 lg:col-span-3">
-                <Input
-                  type="number"
-                  aria-label={`Price for ${product.name}`}
-                  value={priceDrafts[product.id] ?? String(product.price_inr)}
-                  onChange={(e) =>
-                    setPriceDrafts((prev) => ({ ...prev, [product.id]: e.target.value }))
-                  }
-                  className="w-28"
-                />
-                <Button type="button" size="sm" variant="outline" onClick={() => void saveProductPrice(product)}>
-                  Save ₹
-                </Button>
-              </div>
-              <div className="flex items-center gap-2 lg:col-span-3">
-                <Input
-                  type="number"
-                  aria-label={`Stock for ${product.name}`}
-                  value={stockDrafts[product.id] ?? String(product.stock_qty ?? "")}
-                  placeholder="Qty"
-                  onChange={(e) =>
-                    setStockDrafts((prev) => ({ ...prev, [product.id]: e.target.value }))
-                  }
-                  className="w-24"
-                />
-                <Button type="button" size="sm" variant="outline" onClick={() => void saveProductStock(product)}>
-                  Set Stock
-                </Button>
-              </div>
-              <div className="flex items-center gap-4 lg:col-span-2 lg:justify-end">
-                <label className="flex items-center gap-1.5 text-xs">
-                  <Switch
-                    checked={product.is_active}
-                    onCheckedChange={(v) => void toggleProductFlag(product, "is_active", v)}
-                  />
-                  Active
-                </label>
-                <label className="flex items-center gap-1.5 text-xs">
-                  <Switch
-                    checked={product.is_featured}
-                    onCheckedChange={(v) => void toggleProductFlag(product, "is_featured", v)}
-                  />
-                  Featured
-                </label>
-              </div>
-            </div>
-          ))}
-        </TabsContent>
-
-        <TabsContent value="orders" className="mt-6 space-y-4">
-          {orders.length === 0 ? (
-            <p className="rounded-2xl border border-border bg-white p-6 text-sm text-muted-foreground">
-              No orders recorded yet.
-            </p>
-          ) : (
-            orders.map((order) => (
-              <div
-                key={order.id}
-                className="flex flex-col gap-4 rounded-2xl border border-border bg-white p-5 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div>
-                  <div className="flex items-center gap-2">
-                    <strong className="text-[#080D19]">{order.order_number}</strong>
-                    <Badge variant="outline" className="capitalize">
-                      {order.payment_status}
-                    </Badge>
-                  </div>
-                  <p className="text-sm text-muted-foreground">
-                    {order.recipient_name} · {order.email} · {formatPrice(order.total_inr ?? order.subtotal_inr)}
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {ORDER_STATUSES.map((status) => (
-                    <Button
-                      key={status}
-                      type="button"
-                      size="sm"
-                      variant={order.status === status ? "default" : "outline"}
-                      className="capitalize"
-                      onClick={() => void updateOrderStatus(order.id, status)}
-                    >
-                      {status}
-                    </Button>
-                  ))}
-                </div>
-              </div>
-            ))
-          )}
-        </TabsContent>
-
-        <TabsContent value="coupons" className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <form
-            onSubmit={(e) => void createCoupon(e)}
-            className="space-y-4 rounded-2xl border border-border bg-white p-6 lg:col-span-5"
+    <main className="min-h-screen bg-[#080D19] px-4 py-10 text-white sm:px-6 md:py-14">
+      <div className="mx-auto w-full max-w-[1320px]">
+        <div className="mb-8 flex flex-wrap items-end justify-between gap-4 border-b border-[#245FFF]/25 pb-6">
+          <div>
+            <p className="eyebrow eyebrow--light">AMBLAZE / SUPER-ADMIN COMMAND CENTER</p>
+            <h1 className="font-display text-3xl font-bold tracking-tight uppercase text-white md:text-4xl">
+              Store Operations
+            </h1>
+            <p className="mt-1 text-xs text-[#9FB0CC]">Signed in as {user.email}</p>
+          </div>
+          <Button
+            asChild
+            variant="outline"
+            className="rounded-full border-white/20 bg-white/5 text-white hover:bg-white/10"
           >
-            <h2 className="flex items-center gap-2 text-lg font-bold text-[#080D19]">
-              <Tag className="h-4 w-4 text-[#FF6538]" /> Create Coupon
-            </h2>
-            <div className="space-y-1.5">
-              <Label htmlFor="cpn-code">Code</Label>
-              <Input id="cpn-code" value={couponCode} onChange={(e) => setCouponCode(e.target.value)} placeholder="POWER10" />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="cpn-kind">Type</Label>
-                <select
-                  id="cpn-kind"
-                  value={couponKind}
-                  onChange={(e) => setCouponKind(e.target.value as DiscountType)}
-                  className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
-                >
-                  <option value="percentage">Percentage (%)</option>
-                  <option value="fixed">Flat (₹)</option>
-                </select>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="cpn-val">Discount Value</Label>
-                <Input id="cpn-val" type="number" value={couponValue} onChange={(e) => setCouponValue(e.target.value)} />
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="cpn-min">Min Order (₹)</Label>
-                <Input id="cpn-min" type="number" value={couponMinOrder} onChange={(e) => setCouponMinOrder(e.target.value)} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="cpn-exp">Expiry Date</Label>
-                <Input id="cpn-exp" type="date" value={couponExpiry} onChange={(e) => setCouponExpiry(e.target.value)} />
-              </div>
-            </div>
-            <Button type="submit" className="rounded-full bg-[#080D19] text-white">
-              Create Coupon
-            </Button>
-          </form>
+            <Link to="/">View Live Storefront</Link>
+          </Button>
+        </div>
 
-          <div className="space-y-3 lg:col-span-7">
-            {coupons.map((coupon) => (
+        <section className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-5">
+            <IndianRupee className="h-5 w-5 text-emerald-400" />
+            <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-[#9FB0CC]">
+              Total Revenue
+            </p>
+            <strong className="mt-1 block font-display text-2xl text-white">
+              {formatPrice(totalRevenue)}
+            </strong>
+          </div>
+          <div className="rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-5">
+            <ShoppingBag className="h-5 w-5 text-[#FF6538]" />
+            <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-[#9FB0CC]">
+              Pending Fulfillment
+            </p>
+            <strong className="mt-1 block font-display text-2xl text-white">
+              {pendingFulfillment}
+            </strong>
+          </div>
+          <div className="rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-5">
+            <TrendingUp className="h-5 w-5 text-[#4789FF]" />
+            <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-[#9FB0CC]">
+              Average Order Value
+            </p>
+            <strong className="mt-1 block font-display text-2xl text-white">
+              {formatPrice(averageOrderValue)}
+            </strong>
+          </div>
+          <div className="rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-5">
+            <AlertTriangle className="h-5 w-5 text-amber-400" />
+            <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-[#9FB0CC]">
+              Low Stock Alerts
+            </p>
+            <strong className="mt-1 block font-display text-2xl text-white">
+              {lowStockCount} <span className="text-xs font-normal text-[#9FB0CC]">/ {products.length} SKUs</span>
+            </strong>
+          </div>
+        </section>
+
+        <Tabs defaultValue="products">
+          <TabsList className="flex h-auto flex-wrap gap-1 border border-[#245FFF]/30 bg-[#101A2D] p-1 text-white/75">
+            <TabsTrigger value="products">Products &amp; Stock</TabsTrigger>
+            <TabsTrigger value="orders">Orders ({orders.length})</TabsTrigger>
+            <TabsTrigger value="banners">Top Banners ({banners.length})</TabsTrigger>
+            <TabsTrigger value="coupons">Coupons</TabsTrigger>
+            <TabsTrigger value="marketing">Campaign Copy</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="products" className="mt-6 space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  ["all", "All SKUs"],
+                  ["in-stock", "In Stock"],
+                  ["low-stock", "Low Stock (≤5)"],
+                  ["out-of-stock", "Out of Stock"],
+                ] as const
+              ).map(([key, label]) => (
+                <Button
+                  key={key}
+                  type="button"
+                  size="sm"
+                  variant={stockFilter === key ? "default" : "outline"}
+                  className={
+                    stockFilter === key
+                      ? "rounded-full bg-[#FF6538] text-white hover:bg-[#FF8A54]"
+                      : "rounded-full border-white/20 bg-white/5 text-white hover:bg-white/10"
+                  }
+                  onClick={() => setStockFilter(key)}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+
+            {filteredProducts.map((product) => (
               <div
-                key={coupon.id}
-                className="flex items-center justify-between rounded-2xl border border-border bg-white p-4"
+                key={product.id}
+                className="grid grid-cols-1 gap-4 rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-5 lg:grid-cols-12 lg:items-center"
               >
-                <div>
-                  <strong className="text-[#080D19]">{coupon.code}</strong>
-                  <p className="text-xs text-muted-foreground">
-                    {coupon.discount_kind === "percentage"
-                      ? `${coupon.discount_value}% off`
-                      : `${formatPrice(coupon.discount_value)} off`}{" "}
-                    · Min {formatPrice(coupon.minimum_order_inr)} · Used {coupon.uses_count} times
-                  </p>
+                <div className="lg:col-span-4">
+                  <div className="flex items-center gap-2">
+                    <Package className="h-4 w-4 shrink-0 text-[#4789FF]" />
+                    <p className="font-semibold text-white">{product.name}</p>
+                  </div>
+                  <p className="mt-0.5 text-xs text-[#9FB0CC]">{product.slug}</p>
                 </div>
-                <Switch
-                  checked={coupon.is_active}
-                  onCheckedChange={(v) => void toggleCoupon(coupon, v)}
-                />
+
+                <div className="flex items-center gap-2 lg:col-span-3">
+                  <Input
+                    type="number"
+                    aria-label={`Price for ${product.name}`}
+                    value={priceDrafts[product.id] ?? String(product.price_inr)}
+                    onChange={(e) =>
+                      setPriceDrafts((prev) => ({ ...prev, [product.id]: e.target.value }))
+                    }
+                    className="w-24 border-white/15 bg-[#080D19] text-white"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="border-white/20 bg-white/5 text-white hover:bg-white/10"
+                    onClick={() => void saveProductPrice(product)}
+                  >
+                    Save ₹
+                  </Button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 lg:col-span-3">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 border-white/20 bg-white/5 px-2.5 text-white hover:bg-white/10"
+                    onClick={() =>
+                      void setProductStockExact(
+                        product,
+                        (product.stock_qty ?? 0) - 1,
+                        "Quick -1 adjustment",
+                      )
+                    }
+                  >
+                    -1
+                  </Button>
+                  <Input
+                    type="number"
+                    aria-label={`Stock for ${product.name}`}
+                    value={stockDrafts[product.id] ?? String(product.stock_qty ?? "")}
+                    placeholder="Qty"
+                    onChange={(e) =>
+                      setStockDrafts((prev) => ({ ...prev, [product.id]: e.target.value }))
+                    }
+                    className="h-8 w-20 border-white/15 bg-[#080D19] text-white"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 border-white/20 bg-white/5 px-2.5 text-white hover:bg-white/10"
+                    onClick={() =>
+                      void setProductStockExact(
+                        product,
+                        (product.stock_qty ?? 0) + 10,
+                        "Quick +10 restock",
+                      )
+                    }
+                  >
+                    +10
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-8 bg-[#245FFF] text-white hover:bg-[#4789FF]"
+                    onClick={() => void saveProductStock(product)}
+                  >
+                    Set
+                  </Button>
+                </div>
+
+                <div className="flex items-center gap-4 lg:col-span-2 lg:justify-end">
+                  <label className="flex items-center gap-1.5 text-xs text-white/80">
+                    <Switch
+                      checked={product.is_active}
+                      onCheckedChange={(v) => void toggleProductFlag(product, "is_active", v)}
+                    />
+                    Active
+                  </label>
+                  <label className="flex items-center gap-1.5 text-xs text-white/80">
+                    <Switch
+                      checked={product.is_featured}
+                      onCheckedChange={(v) => void toggleProductFlag(product, "is_featured", v)}
+                    />
+                    Featured
+                  </label>
+                </div>
               </div>
             ))}
-          </div>
-        </TabsContent>
+          </TabsContent>
 
-        <TabsContent value="marketing" className="mt-6">
-          <form
-            onSubmit={(e) => void saveMarketing(e)}
-            className="max-w-xl space-y-4 rounded-2xl border border-border bg-white p-6"
-          >
-            <h2 className="flex items-center gap-2 text-lg font-bold text-[#080D19]">
-              <Megaphone className="h-4 w-4 text-[#245FFF]" /> Announcement Bar &amp; Campaign Copy
-            </h2>
-            <div className="space-y-1.5">
-              <Label htmlFor="mkt-bar">Announcement Bar Text</Label>
-              <Input
-                id="mkt-bar"
-                value={announcementText}
-                onChange={(e) => setAnnouncementText(e.target.value)}
-                placeholder={settingText(
-                  settings.find((s) => s.setting_key === "announcement_bar")?.value,
-                  "text",
-                  "YOUR EVERYDAY POWER UPGRADE STARTS HERE.",
-                )}
-              />
+          <TabsContent value="orders" className="mt-6 space-y-4">
+            {orders.length === 0 ? (
+              <p className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-6 text-sm text-[#9FB0CC]">
+                No orders recorded yet.
+              </p>
+            ) : (
+              orders.map((order) => (
+                <div
+                  key={order.id}
+                  className="flex flex-col gap-4 rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-5 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <strong className="font-display text-white">{order.order_number}</strong>
+                      <Badge variant="outline" className="border-white/20 capitalize text-white/80">
+                        {order.payment_status}
+                      </Badge>
+                    </div>
+                    <p className="mt-1 text-sm text-[#9FB0CC]">
+                      {order.recipient_name} · {order.email} ·{" "}
+                      <span className="font-semibold text-white">
+                        {formatPrice(order.total_inr ?? order.subtotal_inr)}
+                      </span>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Label htmlFor={`status-${order.id}`} className="text-xs text-[#9FB0CC]">
+                      Status
+                    </Label>
+                    <select
+                      id={`status-${order.id}`}
+                      value={order.status}
+                      onChange={(e) => void updateOrderStatus(order.id, e.target.value as OrderStatus)}
+                      className="h-9 rounded-lg border border-[#245FFF]/40 bg-[#080D19] px-3 text-sm capitalize text-white"
+                    >
+                      {ORDER_STATUSES.map((status) => (
+                        <option key={status} value={status}>
+                          {status}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              ))
+            )}
+          </TabsContent>
+
+          <TabsContent value="banners" className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <form
+              onSubmit={(e) => void createBanner(e)}
+              className="space-y-4 rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-6 lg:col-span-5"
+            >
+              <h2 className="flex items-center gap-2 font-display text-lg font-bold uppercase text-white">
+                <Sparkles className="h-4 w-4 text-[#FF6538]" /> Add Promotional Slide
+              </h2>
+              <div className="space-y-1.5">
+                <Label htmlFor="bn-badge" className="text-white/80">Badge Text</Label>
+                <Input
+                  id="bn-badge"
+                  value={bannerBadge}
+                  onChange={(e) => setBannerBadge(e.target.value)}
+                  className="border-white/15 bg-[#080D19] text-white"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="bn-head" className="text-white/80">Headline *</Label>
+                <Input
+                  id="bn-head"
+                  value={bannerHeadline}
+                  onChange={(e) => setBannerHeadline(e.target.value)}
+                  placeholder="FLAT 15% OFF ON 65W & 80W CHARGERS"
+                  className="border-white/15 bg-[#080D19] text-white"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="bn-sub" className="text-white/80">Subtext (Optional)</Label>
+                <Input
+                  id="bn-sub"
+                  value={bannerSubtext}
+                  onChange={(e) => setBannerSubtext(e.target.value)}
+                  placeholder="Use Code: BLAZE15"
+                  className="border-white/15 bg-[#080D19] text-white"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="bn-cta" className="text-white/80">CTA Label</Label>
+                  <Input
+                    id="bn-cta"
+                    value={bannerCtaLabel}
+                    onChange={(e) => setBannerCtaLabel(e.target.value)}
+                    className="border-white/15 bg-[#080D19] text-white"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="bn-link" className="text-white/80">CTA Route</Label>
+                  <Input
+                    id="bn-link"
+                    value={bannerCtaLink}
+                    onChange={(e) => setBannerCtaLink(e.target.value)}
+                    placeholder="/shop/chargers"
+                    className="border-white/15 bg-[#080D19] text-white"
+                  />
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="bn-grad" className="text-white/80">Gradient Theme</Label>
+                <select
+                  id="bn-grad"
+                  value={bannerGradient}
+                  onChange={(e) => setBannerGradient(e.target.value)}
+                  className="flex h-9 w-full rounded-md border border-white/15 bg-[#080D19] px-3 text-sm text-white"
+                >
+                  {BANNER_GRADIENT_PRESETS.map((preset) => (
+                    <option key={preset.label} value={preset.value}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <Button
+                type="submit"
+                className="w-full rounded-full bg-[#FF6538] text-white hover:bg-[#FF8A54]"
+              >
+                <Plus className="h-4 w-4" /> Add Banner Slide
+              </Button>
+            </form>
+
+            <div className="space-y-3 lg:col-span-7">
+              {banners.length === 0 ? (
+                <p className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-6 text-sm text-[#9FB0CC]">
+                  No custom database banners yet—the storefront is currently showing the 3 built-in
+                  default AMBLAZE slides. Add a slide on the left to override them live.
+                </p>
+              ) : (
+                banners.map((banner) => (
+                  <div
+                    key={banner.id}
+                    className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        {banner.badge_text && (
+                          <Badge className="bg-[#245FFF]/30 text-[#9FC5FF]">
+                            {banner.badge_text}
+                          </Badge>
+                        )}
+                        <strong className="truncate text-sm text-white">{banner.headline}</strong>
+                      </div>
+                      <p className="mt-1 text-xs text-[#9FB0CC]">
+                        {banner.subtext || "No subtext"} · CTA: {banner.cta_label || "None"} (
+                        {banner.cta_link || "/shop"})
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <Switch
+                        checked={banner.is_active}
+                        onCheckedChange={(v) => void toggleBanner(banner, v)}
+                      />
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        aria-label="Delete banner"
+                        className="text-white/60 hover:bg-white/10 hover:text-red-400"
+                        onClick={() => void deleteBanner(banner.id)}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="mkt-head">Campaign Headline</Label>
-              <Input
-                id="mkt-head"
-                value={campaignHeadline}
-                onChange={(e) => setCampaignHeadline(e.target.value)}
-                placeholder={settingText(
-                  settings.find((s) => s.setting_key === "campaign")?.value,
-                  "headline",
-                  "YOUR DAY DOESN'T WAIT.",
-                )}
-              />
+          </TabsContent>
+
+          <TabsContent value="coupons" className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <form
+              onSubmit={(e) => void createCoupon(e)}
+              className="space-y-4 rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-6 lg:col-span-5"
+            >
+              <h2 className="flex items-center gap-2 font-display text-lg font-bold uppercase text-white">
+                <Tag className="h-4 w-4 text-[#FF6538]" /> Create Coupon
+              </h2>
+              <div className="space-y-1.5">
+                <Label htmlFor="cpn-code" className="text-white/80">Code</Label>
+                <Input
+                  id="cpn-code"
+                  value={couponCode}
+                  onChange={(e) => setCouponCode(e.target.value)}
+                  placeholder="FREESHIP"
+                  className="border-white/15 bg-[#080D19] text-white"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="cpn-kind" className="text-white/80">Type</Label>
+                  <select
+                    id="cpn-kind"
+                    value={couponKind}
+                    onChange={(e) => setCouponKind(e.target.value as DiscountType)}
+                    className="flex h-9 w-full rounded-md border border-white/15 bg-[#080D19] px-3 text-sm text-white"
+                  >
+                    <option value="percentage">Percentage (%)</option>
+                    <option value="fixed">Flat (₹)</option>
+                  </select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="cpn-val" className="text-white/80">Discount Value</Label>
+                  <Input
+                    id="cpn-val"
+                    type="number"
+                    value={couponValue}
+                    onChange={(e) => setCouponValue(e.target.value)}
+                    className="border-white/15 bg-[#080D19] text-white"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="cpn-min" className="text-white/80">Min Order (₹)</Label>
+                  <Input
+                    id="cpn-min"
+                    type="number"
+                    value={couponMinOrder}
+                    onChange={(e) => setCouponMinOrder(e.target.value)}
+                    className="border-white/15 bg-[#080D19] text-white"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="cpn-exp" className="text-white/80">Expiry Date</Label>
+                  <Input
+                    id="cpn-exp"
+                    type="date"
+                    value={couponExpiry}
+                    onChange={(e) => setCouponExpiry(e.target.value)}
+                    className="border-white/15 bg-[#080D19] text-white"
+                  />
+                </div>
+              </div>
+              <Button
+                type="submit"
+                className="w-full rounded-full bg-[#245FFF] text-white hover:bg-[#4789FF]"
+              >
+                Create Coupon
+              </Button>
+            </form>
+
+            <div className="space-y-3 lg:col-span-7">
+              {coupons.map((coupon) => (
+                <div
+                  key={coupon.id}
+                  className="flex items-center justify-between rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4"
+                >
+                  <div>
+                    <strong className="text-white">{coupon.code}</strong>
+                    <p className="text-xs text-[#9FB0CC]">
+                      {coupon.discount_kind === "percentage"
+                        ? `${coupon.discount_value}% off`
+                        : `${formatPrice(coupon.discount_value)} off`}{" "}
+                      · Min {formatPrice(coupon.minimum_order_inr)} · Used {coupon.uses_count} times
+                    </p>
+                  </div>
+                  <Switch
+                    checked={coupon.is_active}
+                    onCheckedChange={(v) => void toggleCoupon(coupon, v)}
+                  />
+                </div>
+              ))}
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="mkt-sub">Campaign Subhead</Label>
-              <Input
-                id="mkt-sub"
-                value={campaignSubhead}
-                onChange={(e) => setCampaignSubhead(e.target.value)}
-                placeholder={settingText(
-                  settings.find((s) => s.setting_key === "campaign")?.value,
-                  "subhead",
-                  "WHY SHOULD YOUR CHARGER?",
-                )}
-              />
-            </div>
-            <Button type="submit" className="rounded-full bg-[#FF6538] hover:bg-[#FF8A54] text-white">
-              Save Storefront Copy
-            </Button>
-          </form>
-        </TabsContent>
-      </Tabs>
+          </TabsContent>
+
+          <TabsContent value="marketing" className="mt-6">
+            <form
+              onSubmit={(e) => void saveCampaignCopy(e)}
+              className="max-w-xl space-y-4 rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-6"
+            >
+              <h2 className="flex items-center gap-2 font-display text-lg font-bold uppercase text-white">
+                <Megaphone className="h-4 w-4 text-[#4789FF]" /> Homepage Campaign Copy
+              </h2>
+              <div className="space-y-1.5">
+                <Label htmlFor="mkt-head" className="text-white/80">Campaign Headline</Label>
+                <Input
+                  id="mkt-head"
+                  value={campaignHeadline}
+                  onChange={(e) => setCampaignHeadline(e.target.value)}
+                  placeholder={settingText(
+                    settings.find((s) => s.setting_key === "campaign")?.value,
+                    "headline",
+                    "YOUR DAY DOESN'T WAIT.",
+                  )}
+                  className="border-white/15 bg-[#080D19] text-white"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="mkt-sub" className="text-white/80">Campaign Subhead</Label>
+                <Input
+                  id="mkt-sub"
+                  value={campaignSubhead}
+                  onChange={(e) => setCampaignSubhead(e.target.value)}
+                  placeholder={settingText(
+                    settings.find((s) => s.setting_key === "campaign")?.value,
+                    "subhead",
+                    "WHY SHOULD YOUR CHARGER?",
+                  )}
+                  className="border-white/15 bg-[#080D19] text-white"
+                />
+              </div>
+              <Button
+                type="submit"
+                className="rounded-full bg-[#FF6538] text-white hover:bg-[#FF8A54]"
+              >
+                Save Campaign Copy
+              </Button>
+            </form>
+          </TabsContent>
+        </Tabs>
+      </div>
     </main>
   );
 }
