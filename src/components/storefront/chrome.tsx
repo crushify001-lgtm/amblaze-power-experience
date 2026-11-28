@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -7,6 +7,7 @@ import {
   Minus,
   Plus,
   Search,
+  Shield,
   ShoppingBag,
   Sparkles,
   UserRound,
@@ -34,6 +35,8 @@ import { useAuth, useCart } from "./app-context";
 import { TopBannerSlider } from "./top-banner-slider";
 
 const SHOP_SEARCH_DEFAULTS = { q: "", sort: "featured" };
+const SUPER_ADMIN_EMAIL = "pokemoncollector288@gmail.com";
+const QUICK_SEARCH_PILLS = ["80W", "65W", "25W PD", "4-in-1", "Lightning"] as const;
 
 function ShopLink({
   category,
@@ -59,7 +62,103 @@ function ShopLink({
   );
 }
 
-function SearchOverlay({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+function HeaderInlineSearch() {
+  const [query, setQuery] = useState("");
+  const [focused, setFocused] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const productsQuery = useQuery(productsQueryOptions);
+
+  const matches = useMemo(() => {
+    const needle = query.trim().toLocaleLowerCase();
+    const list = productsQuery.data ?? [];
+    if (!needle) return list.slice(0, 4);
+    return list
+      .filter((product) =>
+        `${product.name} ${JSON.stringify(product.specifications)}`.toLocaleLowerCase().includes(needle),
+      )
+      .slice(0, 5);
+  }, [productsQuery.data, query]);
+
+  useEffect(() => {
+    function onDocClick(event: MouseEvent) {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setFocused(false);
+      }
+    }
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, []);
+
+  return (
+    <div ref={containerRef} className="relative hidden lg:block lg:w-72 xl:w-80">
+      <div className="relative flex items-center">
+        <Search
+          className="pointer-events-none absolute left-3.5 h-4 w-4 text-slate-400"
+          aria-hidden="true"
+        />
+        <input
+          type="search"
+          value={query}
+          onFocus={() => setFocused(true)}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Search 80W, 65W, 4-in-1..."
+          aria-label="Search AMBLAZE products"
+          className="h-9 w-full rounded-full border border-slate-200 bg-slate-100/80 pl-9 pr-4 text-xs text-[#080D19] placeholder:text-slate-400 outline-none transition focus:border-[#245FFF]/50 focus:bg-white focus:ring-2 focus:ring-[#245FFF]/15"
+        />
+      </div>
+
+      {focused && (
+        <div className="absolute right-0 top-11 z-50 w-96 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl">
+          <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
+            {QUICK_SEARCH_PILLS.map((pill) => (
+              <button
+                key={pill}
+                type="button"
+                onClick={() => setQuery(pill)}
+                className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:bg-[#080D19] hover:text-white"
+              >
+                {pill}
+              </button>
+            ))}
+          </div>
+
+          <div className="space-y-1">
+            {matches.map((product) => (
+              <Link
+                key={product.id}
+                to="/product/$slug"
+                params={{ slug: product.slug }}
+                onClick={() => {
+                  setFocused(false);
+                  setQuery("");
+                }}
+                className="flex items-center justify-between gap-3 rounded-xl px-2.5 py-2 text-xs transition hover:bg-slate-50"
+              >
+                <span className="truncate font-semibold text-[#080D19]">{product.name}</span>
+                <span className="shrink-0 font-bold text-[#245FFF]">
+                  {formatPrice(product.price_inr)}
+                </span>
+              </Link>
+            ))}
+            {query && matches.length === 0 && (
+              <p className="px-2 py-3 text-center text-xs text-slate-500">
+                No products match “{query}”.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SearchOverlay({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   const [query, setQuery] = useState("");
   const productsQuery = useQuery(productsQueryOptions);
   const matches = useMemo(() => {
@@ -89,9 +188,21 @@ function SearchOverlay({ open, onOpenChange }: { open: boolean; onOpenChange: (o
             autoFocus
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Try 65 W or USB-C"
+            placeholder="Try 80W, 65W, or USB-C"
             aria-label="Search products"
           />
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {QUICK_SEARCH_PILLS.map((pill) => (
+            <button
+              key={pill}
+              type="button"
+              onClick={() => setQuery(pill)}
+              className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-[#080D19] hover:text-white"
+            >
+              {pill}
+            </button>
+          ))}
         </div>
         <div className="search-results" aria-live="polite">
           {matches.map((product) => (
@@ -133,7 +244,8 @@ function CartDrawer() {
       <SheetContent side="right" className="cart-drawer">
         <SheetHeader>
           <SheetTitle>
-            Your bag <span className="drawer-count">{items.reduce((sum, item) => sum + item.quantity, 0)}</span>
+            Your bag{" "}
+            <span className="drawer-count">{items.reduce((sum, item) => sum + item.quantity, 0)}</span>
           </SheetTitle>
           <SheetDescription>Everyday power, gathered in one place.</SheetDescription>
         </SheetHeader>
@@ -217,8 +329,10 @@ function SiteHeader() {
   const { user } = useAuth();
   const { itemCount, setCartOpen } = useCart();
 
+  const isSuperAdmin = user?.email?.toLowerCase() === SUPER_ADMIN_EMAIL;
+
   useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 24);
+    const onScroll = () => setScrolled(window.scrollY > 16);
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
@@ -227,43 +341,67 @@ function SiteHeader() {
   return (
     <>
       <TopBannerSlider />
-      <header className={`site-header${scrolled ? " site-header--scrolled" : ""}`}>
-        <div className="site-nav">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="mobile-menu-trigger"
-            aria-label="Open navigation"
-            onClick={() => setMobileOpen(true)}
-          >
-            <span className="menu-mark" aria-hidden="true">
-              <i />
-              <i />
-            </span>
-          </Button>
-          <Link to="/" className="brand-wordmark" aria-label="Amblaze home">
-            AMBLAZE<span>®</span>
-          </Link>
-          <nav className="desktop-nav" aria-label="Main navigation">
-            <ShopLink>Shop</ShopLink>
-            <ShopLink category="chargers">Chargers</ShopLink>
-            <ShopLink category="cables">Cables</ShopLink>
-            <Link to="/about" className="nav-link">
-              Our story
-            </Link>
-          </nav>
-          <div className="nav-actions">
+      <header
+        className={`sticky top-0 z-40 w-full border-b border-slate-200/80 bg-white/95 backdrop-blur-md transition-shadow ${
+          scrolled ? "shadow-sm" : ""
+        }`}
+      >
+        <div className="mx-auto flex max-w-[1320px] items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex items-center gap-2">
             <Button
               type="button"
               variant="ghost"
               size="icon"
+              className="md:hidden"
+              aria-label="Open navigation"
+              onClick={() => setMobileOpen(true)}
+            >
+              <span className="menu-mark" aria-hidden="true">
+                <i />
+                <i />
+              </span>
+            </Button>
+            <Link to="/" className="brand-wordmark" aria-label="Amblaze home">
+              AMBLAZE<span>®</span>
+            </Link>
+          </div>
+
+          <nav className="hidden items-center gap-6 md:flex" aria-label="Main navigation">
+            <Link to="/" className="nav-link">
+              Home
+            </Link>
+            <ShopLink>Shop</ShopLink>
+            <ShopLink category="chargers">Chargers</ShopLink>
+            <ShopLink category="cables">Cables</ShopLink>
+            <Link to="/about" className="nav-link">
+              About
+            </Link>
+          </nav>
+
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <HeaderInlineSearch />
+
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="lg:hidden"
               aria-label="Search products"
               title="Search products"
               onClick={() => setSearchOpen(true)}
             >
               <Search aria-hidden="true" />
             </Button>
+
+            {isSuperAdmin && (
+              <Link
+                to="/admin"
+                className="hidden items-center gap-1 rounded-full bg-[#FF6538] px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-white transition hover:bg-[#FF8A54] sm:inline-flex"
+              >
+                <Shield className="h-3.5 w-3.5" aria-hidden="true" /> Admin
+              </Link>
+            )}
+
             <Button
               asChild
               type="button"
@@ -276,6 +414,7 @@ function SiteHeader() {
                 <UserRound aria-hidden="true" />
               </Link>
             </Button>
+
             <Button
               type="button"
               variant="ghost"
@@ -295,6 +434,7 @@ function SiteHeader() {
           </div>
         </div>
       </header>
+
       <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
         <SheetContent side="left" className="mobile-nav-sheet">
           <SheetHeader>
@@ -304,6 +444,9 @@ function SiteHeader() {
             <SheetDescription>Power your everyday.</SheetDescription>
           </SheetHeader>
           <nav className="mobile-nav-links" aria-label="Mobile navigation">
+            <Link to="/" onClick={() => setMobileOpen(false)}>
+              Home <ArrowRight aria-hidden="true" />
+            </Link>
             <ShopLink onClick={() => setMobileOpen(false)}>Shop all</ShopLink>
             <ShopLink category="chargers" onClick={() => setMobileOpen(false)}>
               Chargers
@@ -312,7 +455,7 @@ function SiteHeader() {
               Cables
             </ShopLink>
             <Link to="/about" onClick={() => setMobileOpen(false)}>
-              Our story <ArrowRight aria-hidden="true" />
+              About <ArrowRight aria-hidden="true" />
             </Link>
             <Link to="/contact" onClick={() => setMobileOpen(false)}>
               Contact <ArrowRight aria-hidden="true" />
@@ -320,6 +463,11 @@ function SiteHeader() {
             <Link to="/faq" onClick={() => setMobileOpen(false)}>
               FAQ <ArrowRight aria-hidden="true" />
             </Link>
+            {isSuperAdmin && (
+              <Link to="/admin" onClick={() => setMobileOpen(false)}>
+                Admin Command Center <Shield className="h-4 w-4 text-[#FF6538]" aria-hidden="true" />
+              </Link>
+            )}
           </nav>
           <div className="mobile-nav-bottom">
             <Button asChild variant="outline" className="w-full" onClick={() => setMobileOpen(false)}>
