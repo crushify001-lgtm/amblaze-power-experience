@@ -1,0 +1,157 @@
+import { useState, type FormEvent } from "react";
+import { createFileRoute } from "@tanstack/react-router";
+import { PackageSearch, Search } from "lucide-react";
+import { toast } from "sonner";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { supabase } from "@/integrations/supabase/client";
+import type { Tables } from "@/integrations/supabase/types";
+import { formatPrice } from "@/lib/catalog";
+
+export const Route = createFileRoute("/track-order")({
+  head: () => ({
+    meta: [
+      { title: "Track Your Order | AMBLAZE" },
+      { name: "description", content: "Look up your AMBLAZE order status by order ID and email." },
+    ],
+  }),
+  component: TrackOrderPage,
+});
+
+type OrderWithItems = Tables<"orders"> & {
+  order_items: Tables<"order_items">[];
+};
+
+function TrackOrderPage() {
+  const [orderNumber, setOrderNumber] = useState("");
+  const [email, setEmail] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [result, setResult] = useState<OrderWithItems | null>(null);
+  const [notFound, setNotFound] = useState(false);
+
+  async function handleLookup(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const cleanedOrder = orderNumber.trim();
+    const cleanedEmail = email.trim().toLocaleLowerCase();
+    if (!cleanedOrder || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)) {
+      toast.error("Enter both your Order ID and the email used at checkout.");
+      return;
+    }
+
+    setSearching(true);
+    setNotFound(false);
+    const { data, error } = await supabase
+      .from("orders")
+      .select("*, order_items(*)")
+      .eq("order_number", cleanedOrder)
+      .eq("email", cleanedEmail)
+      .maybeSingle();
+    setSearching(false);
+
+    if (error) {
+      toast.error("We couldn't look up that order right now. Please sign in or try again.");
+      return;
+    }
+    if (!data) {
+      setResult(null);
+      setNotFound(true);
+      return;
+    }
+    setResult(data as OrderWithItems);
+  }
+
+  return (
+    <main className="mx-auto w-full max-w-[820px] px-5 py-12 md:py-16">
+      <div className="mb-8 border-b border-border pb-6">
+        <p className="eyebrow">AMBLAZE / ORDER LOOKUP</p>
+        <h1 className="text-3xl font-bold text-[#080D19] md:text-4xl">Track Your Order</h1>
+        <p className="mt-2 text-sm text-muted-foreground">
+          Enter your AMBLAZE order number and checkout email to view current status.
+        </p>
+      </div>
+
+      <form
+        onSubmit={(event) => void handleLookup(event)}
+        className="grid grid-cols-1 gap-4 rounded-2xl border border-border bg-white p-6 sm:grid-cols-2"
+      >
+        <div className="space-y-1.5">
+          <Label htmlFor="track-order-id">Order Number</Label>
+          <Input
+            id="track-order-id"
+            value={orderNumber}
+            onChange={(e) => setOrderNumber(e.target.value)}
+            placeholder="e.g. AMB-1001"
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="track-email">Customer Email</Label>
+          <Input
+            id="track-email"
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="you@example.com"
+          />
+        </div>
+        <div className="sm:col-span-2">
+          <Button
+            type="submit"
+            disabled={searching}
+            className="rounded-full bg-[#080D19] hover:bg-[#101A2D] text-white px-7"
+          >
+            <Search className="h-4 w-4" /> {searching ? "Searching..." : "Track Order"}
+          </Button>
+        </div>
+      </form>
+
+      {notFound && (
+        <div className="mt-6 rounded-2xl border border-border bg-white p-8 text-center">
+          <PackageSearch className="mx-auto mb-3 h-8 w-8 text-muted-foreground" />
+          <h2 className="font-semibold text-[#080D19]">No matching order found</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Double-check your order number and email address, or sign in to view your account orders.
+          </p>
+        </div>
+      )}
+
+      {result && (
+        <section className="mt-6 rounded-2xl border border-border bg-white p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-4">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Order Reference
+              </p>
+              <h2 className="text-xl font-bold text-[#080D19]">{result.order_number}</h2>
+            </div>
+            <div className="flex items-center gap-2">
+              <Badge variant="secondary" className="capitalize">
+                {result.status}
+              </Badge>
+              <Badge variant="outline" className="capitalize">
+                Payment: {result.payment_status}
+              </Badge>
+            </div>
+          </div>
+
+          <div className="divide-y divide-border text-sm">
+            {result.order_items.map((item) => (
+              <div key={item.id} className="flex justify-between py-2.5">
+                <span>
+                  {item.product_name} × {item.quantity}
+                </span>
+                <strong>{formatPrice(item.unit_price_inr * item.quantity)}</strong>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex justify-between border-t border-border pt-4 text-base font-bold text-[#080D19]">
+            <span>Total</span>
+            <span>{formatPrice(result.total_inr ?? result.subtotal_inr)}</span>
+          </div>
+        </section>
+      )}
+    </main>
+  );
+}
