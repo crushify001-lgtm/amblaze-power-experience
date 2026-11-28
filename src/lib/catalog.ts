@@ -8,21 +8,82 @@ export type CatalogProduct = Tables<"products"> & {
 
 export type CatalogSettings = Record<string, Json>;
 
+type ProductManifestMap = Record<string, string[]>;
+
+let manifestCache: ProductManifestMap | null = null;
+
+async function loadProductManifest(): Promise<ProductManifestMap> {
+  if (manifestCache) return manifestCache;
+  if (typeof window === "undefined") return {};
+  try {
+    const response = await fetch("/products/manifest.json");
+    if (!response.ok) return {};
+    const raw: unknown = await response.json();
+    const map: ProductManifestMap = {};
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      for (const [slug, value] of Object.entries(raw as Record<string, unknown>)) {
+        if (Array.isArray(value)) {
+          const urls = value
+            .map((entry) => {
+              if (typeof entry === "string") return entry;
+              if (entry && typeof entry === "object" && "path" in entry && typeof entry.path === "string") {
+                return entry.path;
+              }
+              if (entry && typeof entry === "object" && "url" in entry && typeof entry.url === "string") {
+                return entry.url;
+              }
+              return null;
+            })
+            .filter((item): item is string => Boolean(item));
+          if (urls.length > 0) map[slug] = urls;
+        }
+      }
+    }
+    manifestCache = map;
+    return map;
+  } catch {
+    return {};
+  }
+}
+
 async function fetchProducts(): Promise<CatalogProduct[]> {
-  const { data, error } = await supabase
-    .from("products")
-    .select("*, product_images(*)")
-    .eq("is_active", true)
-    .order("sort_order", { ascending: true });
+  const [{ data, error }, manifest] = await Promise.all([
+    supabase
+      .from("products")
+      .select("*, product_images(*)")
+      .eq("is_active", true)
+      .order("sort_order", { ascending: true }),
+    loadProductManifest(),
+  ]);
 
   if (error) throw error;
 
-  return (data ?? []).map((product) => ({
-    ...product,
-    product_images: [...(product.product_images ?? [])].sort(
+  return (data ?? []).map((product) => {
+    const sortedDbImages = [...(product.product_images ?? [])].sort(
       (left, right) => left.sort_order - right.sort_order,
-    ),
-  }));
+    );
+    const hasUsableDbImage = sortedDbImages.some((img) => Boolean(img.image_url));
+    const manifestUrls = manifest[product.slug] ?? [];
+
+    const hydratedImages: Tables<"product_images">[] = hasUsableDbImage
+      ? sortedDbImages
+      : manifestUrls.map((url, index) => ({
+          id: `${product.id}-manifest-${index}`,
+          product_id: product.id,
+          asset_key: `${product.slug}-${index}`,
+          image_url: url.startsWith("/") ? url : `/products/${product.slug}/${url}`,
+          alt_text: `${product.name} studio photo ${index + 1}`,
+          is_primary: index === 0,
+          sort_order: index,
+          source_url: product.source_listing_url,
+          created_at: product.created_at,
+        }));
+
+    return {
+      ...product,
+      product_images: hydratedImages,
+    };
+  });
 }
 
 async function fetchPublicSettings(): Promise<CatalogSettings> {
