@@ -29,14 +29,9 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { supabase } from "@/integrations/supabase/client";
-import {
-  formatPrice,
-  productImage,
-  productsQueryOptions,
-  publicSettingsQueryOptions,
-  settingText,
-} from "@/lib/catalog";
+import { formatPrice, productImage, productsQueryOptions } from "@/lib/catalog";
 import { useAuth, useCart } from "./app-context";
+import { TopBannerSlider } from "./top-banner-slider";
 
 const SHOP_SEARCH_DEFAULTS = { q: "", sort: "featured" };
 
@@ -71,7 +66,9 @@ function SearchOverlay({ open, onOpenChange }: { open: boolean; onOpenChange: (o
     const needle = query.trim().toLocaleLowerCase();
     if (!needle) return (productsQuery.data ?? []).slice(0, 4);
     return (productsQuery.data ?? [])
-      .filter((product) => `${product.name} ${JSON.stringify(product.specifications)}`.toLocaleLowerCase().includes(needle))
+      .filter((product) =>
+        `${product.name} ${JSON.stringify(product.specifications)}`.toLocaleLowerCase().includes(needle),
+      )
       .slice(0, 5);
   }, [productsQuery.data, query]);
 
@@ -135,7 +132,9 @@ function CartDrawer() {
     <Sheet open={isCartOpen} onOpenChange={setCartOpen}>
       <SheetContent side="right" className="cart-drawer">
         <SheetHeader>
-          <SheetTitle>Your bag <span className="drawer-count">{items.reduce((sum, item) => sum + item.quantity, 0)}</span></SheetTitle>
+          <SheetTitle>
+            Your bag <span className="drawer-count">{items.reduce((sum, item) => sum + item.quantity, 0)}</span>
+          </SheetTitle>
           <SheetDescription>Everyday power, gathered in one place.</SheetDescription>
         </SheetHeader>
         <div className="drawer-items">
@@ -147,7 +146,14 @@ function CartDrawer() {
             return (
               <div className="drawer-item" key={item.slug}>
                 <div className="drawer-item-image">
-                  {image ? <img src={image} alt={product.product_images.find((entry) => entry.image_url)?.alt_text ?? product.name} /> : <Sparkles aria-hidden="true" />}
+                  {image ? (
+                    <img
+                      src={image}
+                      alt={product.product_images.find((entry) => entry.image_url)?.alt_text ?? product.name}
+                    />
+                  ) : (
+                    <Sparkles aria-hidden="true" />
+                  )}
                 </div>
                 <div className="drawer-item-copy">
                   <Link to="/product/$slug" params={{ slug: product.slug }} onClick={() => setCartOpen(false)}>
@@ -155,14 +161,30 @@ function CartDrawer() {
                   </Link>
                   <span>{formatPrice(product.price_inr)}</span>
                   <div className="quantity-control">
-                    <Button type="button" variant="ghost" size="icon" aria-label={`Decrease ${product.name} quantity`} onClick={() => item.quantity > 1 ? setQuantity(item.slug, item.quantity - 1) : remove(item.slug)}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Decrease ${product.name} quantity`}
+                      onClick={() =>
+                        item.quantity > 1 ? setQuantity(item.slug, item.quantity - 1) : remove(item.slug)
+                      }
+                    >
                       <Minus aria-hidden="true" />
                     </Button>
                     <span>{item.quantity}</span>
-                    <Button type="button" variant="ghost" size="icon" aria-label={`Increase ${product.name} quantity`} onClick={() => setQuantity(item.slug, item.quantity + 1)}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Increase ${product.name} quantity`}
+                      onClick={() => setQuantity(item.slug, item.quantity + 1)}
+                    >
                       <Plus aria-hidden="true" />
                     </Button>
-                    <Button type="button" variant="link" className="remove-line" onClick={() => remove(item.slug)}>Remove</Button>
+                    <Button type="button" variant="link" className="remove-line" onClick={() => remove(item.slug)}>
+                      Remove
+                    </Button>
                   </div>
                 </div>
               </div>
@@ -171,10 +193,15 @@ function CartDrawer() {
         </div>
         {items.length > 0 && (
           <div className="drawer-summary">
-            <div className="drawer-subtotal"><span>Subtotal</span><strong>{formatPrice(subtotal)}</strong></div>
+            <div className="drawer-subtotal">
+              <span>Subtotal</span>
+              <strong>{formatPrice(subtotal)}</strong>
+            </div>
             <p>Delivery details are shown at checkout once configured.</p>
             <Button asChild className="w-full" size="lg" onClick={() => setCartOpen(false)}>
-              <Link to="/cart">View bag <ArrowRight aria-hidden="true" /></Link>
+              <Link to="/cart">
+                View bag <ArrowRight aria-hidden="true" />
+              </Link>
             </Button>
           </div>
         )}
@@ -187,13 +214,8 @@ function SiteHeader() {
   const [scrolled, setScrolled] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const settingsQuery = useQuery(publicSettingsQueryOptions);
   const { user } = useAuth();
   const { itemCount, setCartOpen } = useCart();
-  const announcement = settingsQuery.data?.["announcement_bar"];
-  const announcementVisible = announcement && typeof announcement === "object" && !Array.isArray(announcement)
-    ? announcement["enabled"] !== false
-    : true;
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 24);
@@ -204,35 +226,71 @@ function SiteHeader() {
 
   return (
     <>
-      {announcementVisible && (
-        <div className="announcement-strip">
-          <Sparkles aria-hidden="true" />
-          <span>{settingText(announcement, "text", "YOUR EVERYDAY POWER UPGRADE STARTS HERE.")}</span>
-          <ShopLink>Shop now <ArrowRight aria-hidden="true" /></ShopLink>
-        </div>
-      )}
+      <TopBannerSlider />
       <header className={`site-header${scrolled ? " site-header--scrolled" : ""}`}>
         <div className="site-nav">
-          <Button type="button" variant="ghost" size="icon" className="mobile-menu-trigger" aria-label="Open navigation" onClick={() => setMobileOpen(true)}>
-            <span className="menu-mark" aria-hidden="true"><i /><i /></span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="mobile-menu-trigger"
+            aria-label="Open navigation"
+            onClick={() => setMobileOpen(true)}
+          >
+            <span className="menu-mark" aria-hidden="true">
+              <i />
+              <i />
+            </span>
           </Button>
-          <Link to="/" className="brand-wordmark" aria-label="Amblaze home">AMBLAZE<span>®</span></Link>
+          <Link to="/" className="brand-wordmark" aria-label="Amblaze home">
+            AMBLAZE<span>®</span>
+          </Link>
           <nav className="desktop-nav" aria-label="Main navigation">
             <ShopLink>Shop</ShopLink>
             <ShopLink category="chargers">Chargers</ShopLink>
             <ShopLink category="cables">Cables</ShopLink>
-            <Link to="/about" className="nav-link">Our story</Link>
+            <Link to="/about" className="nav-link">
+              Our story
+            </Link>
           </nav>
           <div className="nav-actions">
-            <Button type="button" variant="ghost" size="icon" aria-label="Search products" title="Search products" onClick={() => setSearchOpen(true)}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Search products"
+              title="Search products"
+              onClick={() => setSearchOpen(true)}
+            >
               <Search aria-hidden="true" />
             </Button>
-            <Button asChild type="button" variant="ghost" size="icon" aria-label={user ? "Account" : "Sign in"} title={user ? "Account" : "Sign in"}>
-              <Link to="/account"><UserRound aria-hidden="true" /></Link>
+            <Button
+              asChild
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={user ? "Account" : "Sign in"}
+              title={user ? "Account" : "Sign in"}
+            >
+              <Link to="/account">
+                <UserRound aria-hidden="true" />
+              </Link>
             </Button>
-            <Button type="button" variant="ghost" size="icon" className="bag-button" aria-label={`Open bag, ${itemCount} items`} title="Open bag" onClick={() => setCartOpen(true)}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="bag-button"
+              aria-label={`Open bag, ${itemCount} items`}
+              title="Open bag"
+              onClick={() => setCartOpen(true)}
+            >
               <ShoppingBag aria-hidden="true" />
-              {itemCount > 0 && <span className="bag-count" aria-hidden="true">{itemCount > 9 ? "9+" : itemCount}</span>}
+              {itemCount > 0 && (
+                <span className="bag-count" aria-hidden="true">
+                  {itemCount > 9 ? "9+" : itemCount}
+                </span>
+              )}
             </Button>
           </div>
         </div>
@@ -240,20 +298,45 @@ function SiteHeader() {
       <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
         <SheetContent side="left" className="mobile-nav-sheet">
           <SheetHeader>
-            <SheetTitle className="brand-wordmark">AMBLAZE<span>®</span></SheetTitle>
+            <SheetTitle className="brand-wordmark">
+              AMBLAZE<span>®</span>
+            </SheetTitle>
             <SheetDescription>Power your everyday.</SheetDescription>
           </SheetHeader>
           <nav className="mobile-nav-links" aria-label="Mobile navigation">
             <ShopLink onClick={() => setMobileOpen(false)}>Shop all</ShopLink>
-            <ShopLink category="chargers" onClick={() => setMobileOpen(false)}>Chargers</ShopLink>
-            <ShopLink category="cables" onClick={() => setMobileOpen(false)}>Cables</ShopLink>
-            <Link to="/about" onClick={() => setMobileOpen(false)}>Our story <ArrowRight aria-hidden="true" /></Link>
-            <Link to="/contact" onClick={() => setMobileOpen(false)}>Contact <ArrowRight aria-hidden="true" /></Link>
-            <Link to="/faq" onClick={() => setMobileOpen(false)}>FAQ <ArrowRight aria-hidden="true" /></Link>
+            <ShopLink category="chargers" onClick={() => setMobileOpen(false)}>
+              Chargers
+            </ShopLink>
+            <ShopLink category="cables" onClick={() => setMobileOpen(false)}>
+              Cables
+            </ShopLink>
+            <Link to="/about" onClick={() => setMobileOpen(false)}>
+              Our story <ArrowRight aria-hidden="true" />
+            </Link>
+            <Link to="/contact" onClick={() => setMobileOpen(false)}>
+              Contact <ArrowRight aria-hidden="true" />
+            </Link>
+            <Link to="/faq" onClick={() => setMobileOpen(false)}>
+              FAQ <ArrowRight aria-hidden="true" />
+            </Link>
           </nav>
           <div className="mobile-nav-bottom">
-            <Button asChild variant="outline" className="w-full" onClick={() => setMobileOpen(false)}><Link to="/account">Account <UserRound aria-hidden="true" /></Link></Button>
-            <Button type="button" className="w-full" onClick={() => { setMobileOpen(false); setCartOpen(true); }}>Open bag <ShoppingBag aria-hidden="true" /></Button>
+            <Button asChild variant="outline" className="w-full" onClick={() => setMobileOpen(false)}>
+              <Link to="/account">
+                Account <UserRound aria-hidden="true" />
+              </Link>
+            </Button>
+            <Button
+              type="button"
+              className="w-full"
+              onClick={() => {
+                setMobileOpen(false);
+                setCartOpen(true);
+              }}
+            >
+              Open bag <ShoppingBag aria-hidden="true" />
+            </Button>
           </div>
         </SheetContent>
       </Sheet>
@@ -293,9 +376,17 @@ function SiteFooter() {
     <footer className="site-footer">
       <div className="footer-main">
         <div className="footer-brand">
-          <Link to="/" className="brand-wordmark">AMBLAZE<span>®</span></Link>
-          <p>Stay charged.<br />Stay in motion.</p>
-          <div className="footer-note"><Sparkles aria-hidden="true" /> Everyday power, thoughtfully chosen.</div>
+          <Link to="/" className="brand-wordmark">
+            AMBLAZE<span>®</span>
+          </Link>
+          <p>
+            Stay charged.
+            <br />
+            Stay in motion.
+          </p>
+          <div className="footer-note">
+            <Sparkles aria-hidden="true" /> Everyday power, thoughtfully chosen.
+          </div>
         </div>
         <div className="footer-column">
           <p className="footer-label">Explore</p>
@@ -319,9 +410,18 @@ function SiteFooter() {
           <Link to="/terms">Terms</Link>
         </div>
         <form className="footer-signup" onSubmit={subscribe}>
-          <label htmlFor="footer-email" className="footer-label">A little more power in your inbox.</label>
+          <label htmlFor="footer-email" className="footer-label">
+            A little more power in your inbox.
+          </label>
           <div className="footer-input-row">
-            <Input id="footer-email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Email address" />
+            <Input
+              id="footer-email"
+              type="email"
+              autoComplete="email"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              placeholder="Email address"
+            />
             <Button type="submit" size="icon" aria-label="Subscribe to updates" disabled={saving}>
               <ArrowRight aria-hidden="true" />
             </Button>
@@ -332,7 +432,11 @@ function SiteFooter() {
       <div className="footer-bottom">
         <span>© {new Date().getFullYear()} AMBLAZE</span>
         <span>Designed for your everyday.</span>
-        <Button asChild variant="link" className="admin-link"><Link to="/admin">Store access <ArrowDownRight aria-hidden="true" /></Link></Button>
+        <Button asChild variant="link" className="admin-link">
+          <Link to="/admin">
+            Store access <ArrowDownRight aria-hidden="true" />
+          </Link>
+        </Button>
       </div>
     </footer>
   );
