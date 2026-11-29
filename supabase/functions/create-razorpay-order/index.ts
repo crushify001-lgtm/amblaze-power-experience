@@ -1,6 +1,6 @@
 // Supabase Edge Function: supabase/functions/create-razorpay-order/index.ts
-// Required secrets in Supabase / Lovable Cloud:
-//   RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+// Reads Lovable Razorpay connector secrets (RAZORPAY_CONNECTION_KEY_ID / RAZORPAY_CONNECTION_KEY)
+// with fallback to RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
@@ -36,14 +36,19 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
-    const RAZORPAY_KEY_ID = Deno.env.get("RAZORPAY_KEY_ID");
-    const RAZORPAY_KEY_SECRET = Deno.env.get("RAZORPAY_KEY_SECRET");
+    const RAZORPAY_KEY_ID =
+      Deno.env.get("RAZORPAY_CONNECTION_KEY_ID") || Deno.env.get("RAZORPAY_KEY_ID");
+    const RAZORPAY_KEY_SECRET =
+      Deno.env.get("RAZORPAY_CONNECTION_KEY") || Deno.env.get("RAZORPAY_KEY_SECRET");
     const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
     const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 
     if (!RAZORPAY_KEY_ID || !RAZORPAY_KEY_SECRET || !SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
       return new Response(
-        JSON.stringify({ error: "Razorpay or Supabase server secrets are not configured." }),
+        JSON.stringify({
+          error:
+            "Razorpay or Supabase server secrets are missing (expected RAZORPAY_CONNECTION_KEY_ID & RAZORPAY_CONNECTION_KEY).",
+        }),
         { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
       );
     }
@@ -58,6 +63,7 @@ Deno.serve(async (req: Request) => {
 
     const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
+    // 1. Fetch authoritative prices & stock from DB
     const slugs = body.items.map((i) => i.slug);
     const { data: products, error: prodError } = await supabase
       .from("products")
@@ -106,6 +112,7 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    // 2. Validate optional coupon server-side
     let discountInr = 0;
     let appliedCouponCode: string | null = null;
     if (body.couponCode && body.couponCode.trim()) {
@@ -113,7 +120,7 @@ Deno.serve(async (req: Request) => {
       const { data: coupon } = await supabase
         .from("coupons")
         .select("*")
-        .eq("code", code)
+        .ilike("code", code)
         .eq("is_active", true)
         .maybeSingle();
 
@@ -138,6 +145,7 @@ Deno.serve(async (req: Request) => {
     const grandTotalInr = Math.max(1, subtotal - discountInr + deliveryFee);
     const amountPaise = grandTotalInr * 100;
 
+    // 3. Create unpaid order in Supabase
     const { data: order, error: orderError } = await supabase
       .from("orders")
       .insert({
@@ -176,6 +184,7 @@ Deno.serve(async (req: Request) => {
       })),
     );
 
+    // 4. Create live Razorpay Order via Razorpay API
     const authHeader = "Basic " + btoa(`${RAZORPAY_KEY_ID}:${RAZORPAY_KEY_SECRET}`);
     const rzpRes = await fetch("https://api.razorpay.com/v1/orders", {
       method: "POST",
@@ -202,6 +211,7 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    // 5. Record unpaid payment intent in public.payments
     await supabase.from("payments").insert({
       order_id: order.id,
       amount_inr: grandTotalInr,
