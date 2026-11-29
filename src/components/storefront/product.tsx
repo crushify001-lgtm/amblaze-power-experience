@@ -12,7 +12,14 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { supabase } from "@/integrations/supabase/client";
-import { formatPrice, productImage, productCategory, readSpec, type CatalogProduct } from "@/lib/catalog";
+import {
+  formatPrice,
+  getStockDisplay,
+  productImage,
+  productCategory,
+  readSpec,
+  type CatalogProduct,
+} from "@/lib/catalog";
 import { useAuth, useCart } from "./app-context";
 
 export function ProductImage({
@@ -38,6 +45,7 @@ export function ProductImage({
             src={primary}
             alt={alt}
             loading={priority ? "eager" : "lazy"}
+            decoding="async"
             className={
               secondary
                 ? "transition-opacity duration-300 md:group-hover/card:opacity-0"
@@ -49,6 +57,7 @@ export function ProductImage({
               src={secondary}
               alt={`${product.name} alternate angle`}
               loading="lazy"
+              decoding="async"
               aria-hidden="true"
               className="pointer-events-none absolute inset-0 hidden h-full w-full object-contain opacity-0 transition-opacity duration-300 md:block md:group-hover/card:opacity-100"
             />
@@ -162,11 +171,19 @@ export function ProductCard({ product, index = 0 }: { product: CatalogProduct; i
   const { add, setCartOpen } = useCart();
   const highlights = verifiedHighlights(product);
   const category = productCategory(product);
+  const stock = getStockDisplay(product.stock_qty);
 
   function addProduct() {
     add(product);
     if (product.stock_qty !== 0) setCartOpen(true);
   }
+
+  const badgeToneClass =
+    stock.tone === "critical" || stock.tone === "out"
+      ? "border-red-200 bg-red-50/95 text-red-700 font-semibold"
+      : stock.tone === "low"
+        ? "border-amber-200 bg-amber-50/95 text-amber-800 font-semibold"
+        : "bg-white/90 text-slate-700";
 
   return (
     <article className="product-card group/card" data-index={index % 4}>
@@ -187,14 +204,9 @@ export function ProductCard({ product, index = 0 }: { product: CatalogProduct; i
             <Search aria-hidden="true" />
           </Button>
         </div>
-        {product.stock_qty === null && (
-          <Badge variant="outline" className="availability-badge">
-            Stock to confirm
-          </Badge>
-        )}
-        {product.stock_qty === 0 && (
-          <Badge variant="outline" className="availability-badge">
-            Out of stock
+        {stock.tone !== "in" && (
+          <Badge variant="outline" className={`availability-badge ${badgeToneClass}`}>
+            {stock.label}
           </Badge>
         )}
       </div>
@@ -227,14 +239,24 @@ export function ProductCard({ product, index = 0 }: { product: CatalogProduct; i
               <DialogDescription>{product.description}</DialogDescription>
             </DialogHeader>
             <strong className="quick-view-price">{formatPrice(product.price_inr)}</strong>
+            <p
+              className={`text-xs font-semibold ${
+                stock.tone === "critical" || stock.tone === "out"
+                  ? "text-red-600"
+                  : stock.tone === "low"
+                    ? "text-amber-700"
+                    : stock.tone === "in"
+                      ? "text-emerald-700"
+                      : "text-muted-foreground"
+              }`}
+            >
+              {stock.label}
+            </p>
             <div className="quick-view-facts">
               {highlights.map((highlight) => (
                 <span key={highlight}>{highlight}</span>
               ))}
             </div>
-            {product.stock_qty === null && (
-              <p className="inventory-note">Availability is awaiting a confirmed stock count.</p>
-            )}
             <div className="quick-view-buttons">
               <Button type="button" size="lg" disabled={product.stock_qty === 0} onClick={addProduct}>
                 Add to bag <Plus aria-hidden="true" />
