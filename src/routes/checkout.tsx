@@ -1,19 +1,12 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { ArrowLeft, Clock, Lock, ShieldCheck } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Lock, ShieldCheck, Tag, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
 import { formatPrice, productsQueryOptions } from "@/lib/catalog";
@@ -28,11 +21,55 @@ export const Route = createFileRoute("/checkout")({
   head: () => ({
     meta: [
       { title: "Checkout | AMBLAZE" },
-      { name: "description", content: "Complete your delivery details for your AMBLAZE order." },
+      { name: "description", content: "Complete your AMBLAZE order securely with Razorpay UPI, Cards, and Netbanking." },
     ],
   }),
   component: CheckoutPage,
 });
+
+interface RazorpaySuccessResponse {
+  razorpay_payment_id: string;
+  razorpay_order_id: string;
+  razorpay_signature: string;
+}
+
+interface RazorpayOptions {
+  key: string;
+  amount: number;
+  currency: string;
+  name: string;
+  description: string;
+  order_id: string;
+  prefill: { name: string; email: string; contact: string };
+  theme: { color: string };
+  handler: (response: RazorpaySuccessResponse) => void;
+  modal?: { ondismiss?: () => void };
+}
+
+declare global {
+  interface Window {
+    Razorpay?: new (options: RazorpayOptions) => { open: () => void };
+  }
+}
+
+function loadRazorpayScript(): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (typeof window === "undefined") {
+      resolve(false);
+      return;
+    }
+    if (window.Razorpay) {
+      resolve(true);
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = "https://checkout.razorpay.com/v1/checkout.js";
+    script.async = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
 
 interface CheckoutFormState {
   fullName: string;
@@ -49,7 +86,7 @@ type CheckoutErrors = Partial<Record<keyof CheckoutFormState, string>>;
 
 function CheckoutPage() {
   const { data: products } = useSuspenseQuery(productsQueryOptions);
-  const { items } = useCart();
+  const { items, remove } = useCart();
   const { user } = useAuth();
 
   const [form, setForm] = useState<CheckoutFormState>({
@@ -64,9 +101,11 @@ function CheckoutPage() {
   });
   const [errors, setErrors] = useState<CheckoutErrors>({});
   const [submitting, setSubmitting] = useState(false);
-  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
-  const [createdOrderNumber, setCreatedOrderNumber] = useState<string | null>(null);
+  const [confirmedOrderNumber, setConfirmedOrderNumber] = useState<string | null>(null);
+
+  const [couponInput, setCouponInput] = useState("");
   const [appliedCoupon, setAppliedCoupon] = useState<Tables<"coupons"> | null>(null);
+  const [checkingCoupon, setCheckingCoupon] = useState(false);
 
   const savedAddressesQuery = useQuery({
     queryKey: ["checkout-addresses", user?.id],
@@ -107,11 +146,14 @@ function CheckoutPage() {
     void supabase
       .from("coupons")
       .select("*")
-      .eq("code", savedCode)
+      .ilike("code", savedCode)
       .eq("is_active", true)
       .maybeSingle()
       .then(({ data }) => {
-        if (data) setAppliedCoupon(data);
+        if (data) {
+          setAppliedCoupon(data);
+          setCouponInput(data.code);
+        }
       });
   }, []);
 
@@ -132,7 +174,7 @@ function CheckoutPage() {
         : Math.min(subtotal, appliedCoupon.discount_value)
       : 0;
   const deliveryFee = 0;
-  const grandTotal = Math.max(0, subtotal - discount + deliveryFee);
+  const grandTotal = Math.max(1, subtotal - discount + deliveryFee);
 
   function updateField<K extends keyof CheckoutFormState>(key: K, value: CheckoutFormState[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -141,6 +183,62 @@ function CheckoutPage() {
       delete next[key];
       return next;
     });
+  }
+
+  async function applyCoupon(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const code = couponInput.trim().toUpperCase();
+    if (!code) {
+      toast.error("Enter a coupon code.");
+      return;
+    }
+    setCheckingCoupon(true);
+    const { data, error } = await supabase
+      .from("coupons")
+      .select("*")
+      .ilike("code", code)
+      .eq("is_active", true)
+      .maybeSingle();
+    setCheckingCoupon(false);
+
+    if (error) {
+      toast.error(`Coupon check failed: ${error.message}`);
+      return;
+    }
+    if (!data) {
+      toast.error("Invalid or inactive coupon code.");
+      return;
+    }
+    const now = Date.now();
+    if (data.starts_at && new Date(data.starts_at).getTime() > now) {
+      toast.error("This coupon is not active yet.");
+      return;
+    }
+    if (data.expires_at && new Date(data.expires_at).getTime() < now) {
+      toast.error("This coupon has expired.");
+      return;
+    }
+    if (data.max_uses !== null && data.uses_count >= data.max_uses) {
+      toast.error("This coupon has reached its usage limit.");
+      return;
+    }
+    if (subtotal < data.minimum_order_inr) {
+      toast.error(`Minimum order of ${formatPrice(data.minimum_order_inr)} required.`);
+      return;
+    }
+    setAppliedCoupon(data);
+    if (typeof window !== "undefined") {
+      window.sessionStorage.setItem(COUPON_STORAGE_KEY, data.code);
+    }
+    toast.success(`Coupon ${data.code} applied!`);
+  }
+
+  function removeCoupon() {
+    setAppliedCoupon(null);
+    setCouponInput("");
+    if (typeof window !== "undefined") {
+      window.sessionStorage.removeItem(COUPON_STORAGE_KEY);
+    }
   }
 
   function validate(): CheckoutErrors {
@@ -161,7 +259,7 @@ function CheckoutPage() {
     return next;
   }
 
-  async function handlePayNow(event: FormEvent<HTMLFormElement>) {
+  async function handleRazorpayCheckout(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (lines.length === 0) {
       toast.error("Your bag is empty.");
@@ -171,67 +269,132 @@ function CheckoutPage() {
     const validationErrors = validate();
     if (Object.keys(validationErrors).length > 0) {
       setErrors(validationErrors);
-      toast.error("Please check the highlighted delivery fields.");
+      toast.error("Please fix the highlighted delivery fields.");
       return;
     }
 
     setSubmitting(true);
-    const { data: order, error: orderError } = await supabase
-      .from("orders")
-      .insert({
-        user_id: user?.id ?? null,
-        recipient_name: form.fullName.trim(),
-        email: form.email.trim().toLocaleLowerCase(),
-        phone: form.phone.trim(),
-        shipping_address: {
-          street_address: form.streetAddress.trim(),
-          city: form.city.trim(),
-          state: form.state.trim(),
-          postal_code: form.pinCode.trim(),
-          delivery_notes: form.deliveryNotes.trim(),
-        },
-        subtotal_inr: subtotal,
-        delivery_fee_inr: deliveryFee,
-        total_inr: grandTotal,
-        coupon_code: appliedCoupon?.code ?? null,
-        status: "placed",
-        payment_status: "unpaid",
-      })
-      .select("id, order_number")
-      .single();
 
-    if (orderError || !order) {
+    // 1. Load Razorpay Checkout script
+    const sdkLoaded = await loadRazorpayScript();
+    if (!sdkLoaded || !window.Razorpay) {
       setSubmitting(false);
-      toast.error("We couldn't save your draft order. Please try again.");
+      toast.error("Unable to load Razorpay Checkout. Check your internet connection and retry.");
       return;
     }
 
-    const orderItemRows = lines.map(({ product, quantity }) => ({
-      order_id: order.id,
-      product_id: product.id,
-      product_name: product.name,
-      product_slug: product.slug,
-      quantity,
-      unit_price_inr: product.price_inr,
-    }));
+    // 2. Create server-side Razorpay Order via Edge Function
+    const { data: orderData, error: fnError } = await supabase.functions.invoke<{
+      orderId: string;
+      orderNumber: string;
+      razorpayOrderId: string;
+      amountPaise: number;
+      currency: string;
+      keyId: string;
+      error?: string;
+    }>("create-razorpay-order", {
+      body: {
+        items: lines.map((l) => ({ slug: l.product.slug, quantity: l.quantity })),
+        couponCode: appliedCoupon?.code ?? null,
+        customer: form,
+        userId: user?.id ?? null,
+      },
+    });
 
-    const { error: itemsError } = await supabase.from("order_items").insert(orderItemRows);
-    setSubmitting(false);
-
-    if (itemsError) {
-      toast.error("Order reference created, but some line items failed to save.");
+    if (fnError || !orderData || !orderData.razorpayOrderId || !orderData.keyId) {
+      setSubmitting(false);
+      toast.error(
+        orderData?.error ??
+          fnError?.message ??
+          "Could not initialize Razorpay order. Ensure Edge Function & Razorpay keys are configured.",
+      );
+      return;
     }
 
-    setCreatedOrderNumber(order.order_number);
-    setPaymentModalOpen(true);
+    // 3. Open Razorpay Checkout modal (UPI, Cards, Netbanking)
+    const rzp = new window.Razorpay({
+      key: orderData.keyId,
+      amount: orderData.amountPaise,
+      currency: orderData.currency,
+      name: "AMBLAZE",
+      description: `Order ${orderData.orderNumber}`,
+      order_id: orderData.razorpayOrderId,
+      prefill: {
+        name: form.fullName.trim(),
+        email: form.email.trim(),
+        contact: form.phone.trim(),
+      },
+      theme: { color: "#080D19" },
+      handler: (response: RazorpaySuccessResponse) => {
+        // 4. Verify cryptographic signature server-side before marking paid
+        void supabase.functions
+          .invoke<{ verified?: boolean; error?: string }>("razorpay-webhook", {
+            body: response,
+          })
+          .then(({ data: verifyData, error: verifyErr }) => {
+            setSubmitting(false);
+            if (verifyErr || !verifyData?.verified) {
+              toast.error(
+                verifyData?.error ??
+                  "Payment received but verification is pending. Check Your Orders shortly.",
+              );
+              return;
+            }
+            for (const line of lines) {
+              remove(line.product.slug);
+            }
+            if (typeof window !== "undefined") {
+              window.sessionStorage.removeItem(COUPON_STORAGE_KEY);
+            }
+            setConfirmedOrderNumber(orderData.orderNumber);
+            toast.success(`Payment verified! Order ${orderData.orderNumber} confirmed.`);
+          });
+      },
+      modal: {
+        ondismiss: () => {
+          setSubmitting(false);
+          toast.message("Payment cancelled. Your bag is still saved.");
+        },
+      },
+    });
+
+    rzp.open();
+  }
+
+  if (confirmedOrderNumber) {
+    return (
+      <main className="mx-auto w-full max-w-[680px] px-5 py-16 text-center">
+        <div className="rounded-3xl border border-border bg-white p-10 shadow-sm">
+          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
+            <CheckCircle2 className="h-8 w-8" />
+          </div>
+          <p className="eyebrow">AMBLAZE / PAYMENT VERIFIED</p>
+          <h1 className="text-3xl font-bold text-[#080D19]">Order Confirmed!</h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            Your payment has been verified via Razorpay. Order reference:{" "}
+            <strong className="text-[#080D19]">{confirmedOrderNumber}</strong>
+          </p>
+          <div className="mt-7 flex flex-wrap justify-center gap-3">
+            <Button asChild className="rounded-full bg-[#080D19] px-6 text-white">
+              <Link to="/account/orders">View Your Orders</Link>
+            </Button>
+            <Button asChild variant="outline" className="rounded-full px-6">
+              <Link to="/shop/{-$category}" params={{}} search={{ q: "", sort: "featured" }}>
+                Continue Shopping
+              </Link>
+            </Button>
+          </div>
+        </div>
+      </main>
+    );
   }
 
   return (
     <main className="mx-auto w-full max-w-[1320px] px-5 py-10 md:py-14">
       <div className="mb-8 flex flex-wrap items-end justify-between gap-4 border-b border-border pb-6">
         <div>
-          <p className="eyebrow">AMBLAZE / CHECKOUT</p>
-          <h1 className="text-3xl font-bold text-[#080D19] md:text-4xl">Delivery Details</h1>
+          <p className="eyebrow">AMBLAZE / SECURE CHECKOUT</p>
+          <h1 className="text-3xl font-bold text-[#080D19] md:text-4xl">Delivery &amp; Payment</h1>
         </div>
         <Link to="/cart" className="text-link">
           <ArrowLeft className="h-4 w-4" /> Back to bag
@@ -242,7 +405,7 @@ function CheckoutPage() {
         <div className="rounded-2xl border border-border bg-white p-10 text-center">
           <h2 className="text-xl font-semibold text-[#080D19]">Nothing to check out yet</h2>
           <p className="mt-2 text-sm text-muted-foreground">Add products to your bag first.</p>
-          <Button asChild className="mt-6 rounded-full bg-[#FF6538] hover:bg-[#FF8A54] text-white">
+          <Button asChild className="mt-6 rounded-full bg-[#FF6538] text-white hover:bg-[#FF8A54]">
             <Link to="/shop/{-$category}" params={{}} search={{ q: "", sort: "featured" }}>
               Continue Browsing
             </Link>
@@ -251,7 +414,7 @@ function CheckoutPage() {
       ) : (
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
           <form
-            onSubmit={(event) => void handlePayNow(event)}
+            onSubmit={(event) => void handleRazorpayCheckout(event)}
             noValidate
             className="space-y-5 rounded-2xl border border-border bg-white p-6 lg:col-span-7"
           >
@@ -354,17 +517,17 @@ function CheckoutPage() {
                   id="checkout-notes"
                   value={form.deliveryNotes}
                   onChange={(e) => updateField("deliveryNotes", e.target.value)}
-                  placeholder="Landmark, preferred delivery window, or gate instructions"
-                  rows={3}
+                  placeholder="Landmark or gate instructions"
+                  rows={2}
                 />
               </div>
             </div>
 
-            <div className="rounded-xl bg-[#f5f7fc] p-4 text-xs text-muted-foreground flex items-start gap-2.5">
-              <ShieldCheck className="h-4 w-4 shrink-0 text-[#245FFF] mt-0.5" />
+            <div className="flex items-start gap-2.5 rounded-xl bg-[#f5f7fc] p-4 text-xs text-muted-foreground">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#245FFF]" />
               <span>
-                No card or UPI details are collected here. Submitting saves your draft order with
-                status unpaid while our payment gateway is being finalized.
+                Secured by <strong>Razorpay</strong> — pay via UPI, Credit/Debit Cards, or
+                Netbanking. Orders are confirmed only after server-side signature verification.
               </span>
             </div>
 
@@ -372,14 +535,15 @@ function CheckoutPage() {
               type="submit"
               size="lg"
               disabled={submitting}
-              className="w-full rounded-full bg-[#FF6538] hover:bg-[#FF8A54] text-white font-semibold"
+              className="h-12 w-full rounded-full bg-[#FF6538] font-semibold text-white hover:bg-[#FF8A54]"
             >
-              <Lock className="h-4 w-4" /> {submitting ? "Saving Order..." : "PAY NOW"}
+              <Lock className="h-4 w-4" />{" "}
+              {submitting ? "Opening Razorpay..." : `Pay ${formatPrice(grandTotal)} with Razorpay`}
             </Button>
           </form>
 
           <aside className="lg:col-span-5">
-            <div className="rounded-2xl border border-border bg-white p-6 space-y-4">
+            <div className="space-y-5 rounded-2xl border border-border bg-white p-6">
               <h2 className="text-lg font-bold text-[#080D19]">Order Summary</h2>
               <div className="divide-y divide-border">
                 {lines.map(({ product, quantity }) => (
@@ -395,6 +559,34 @@ function CheckoutPage() {
                 ))}
               </div>
 
+              <form onSubmit={(e) => void applyCoupon(e)} className="space-y-2 border-t border-border pt-4">
+                <Label htmlFor="chk-coupon" className="text-xs uppercase tracking-wider text-muted-foreground">
+                  Coupon Code
+                </Label>
+                <div className="flex gap-2">
+                  <Input
+                    id="chk-coupon"
+                    value={couponInput}
+                    onChange={(e) => setCouponInput(e.target.value)}
+                    placeholder="e.g. AMBLAZE10"
+                    disabled={checkingCoupon}
+                  />
+                  <Button type="submit" variant="outline" disabled={checkingCoupon}>
+                    {checkingCoupon ? "..." : "Apply"}
+                  </Button>
+                </div>
+                {appliedCoupon && (
+                  <div className="flex items-center justify-between rounded-lg bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Tag className="h-3.5 w-3.5" /> {appliedCoupon.code} applied
+                    </span>
+                    <button type="button" onClick={removeCoupon} aria-label="Remove coupon">
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+              </form>
+
               <div className="space-y-2 border-t border-border pt-4 text-sm">
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Subtotal</span>
@@ -408,7 +600,7 @@ function CheckoutPage() {
                 )}
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Delivery Fee</span>
-                  <span>{deliveryFee === 0 ? "Complimentary" : formatPrice(deliveryFee)}</span>
+                  <span>Complimentary</span>
                 </div>
                 <div className="flex justify-between border-t border-border pt-3 text-base font-bold text-[#080D19]">
                   <span>Grand Total</span>
@@ -419,48 +611,6 @@ function CheckoutPage() {
           </aside>
         </div>
       )}
-
-      <Dialog open={paymentModalOpen} onOpenChange={setPaymentModalOpen}>
-        <DialogContent className="max-w-md text-center">
-          <DialogHeader className="items-center text-center">
-            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-[#FF6538]/15 text-[#FF6538]">
-              <Clock className="h-6 w-6" />
-            </div>
-            <DialogTitle className="font-display text-xl font-bold tracking-tight text-[#080D19]">
-              PAYMENTS ARE COMING SOON
-            </DialogTitle>
-            <DialogDescription className="pt-2 text-sm leading-relaxed text-muted-foreground">
-              We&apos;re getting our payment experience ready. Your shopping experience is almost
-              there.
-            </DialogDescription>
-          </DialogHeader>
-          {createdOrderNumber && (
-            <p className="rounded-lg bg-[#f5f7fc] px-3 py-2 text-xs font-medium text-[#080D19]">
-              Draft Order Reference: <strong>{createdOrderNumber}</strong> (Unpaid)
-            </p>
-          )}
-          <div className="mt-4 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
-            <Button asChild variant="outline" className="rounded-full">
-              <Link to="/cart" onClick={() => setPaymentModalOpen(false)}>
-                Back to Cart
-              </Link>
-            </Button>
-            <Button
-              asChild
-              className="rounded-full bg-[#FF6538] hover:bg-[#FF8A54] text-white"
-            >
-              <Link
-                to="/shop/{-$category}"
-                params={{}}
-                search={{ q: "", sort: "featured" }}
-                onClick={() => setPaymentModalOpen(false)}
-              >
-                Continue Browsing
-              </Link>
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
     </main>
   );
 }
