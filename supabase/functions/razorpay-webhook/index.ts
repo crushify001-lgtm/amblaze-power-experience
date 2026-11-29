@@ -1,5 +1,7 @@
 // Supabase Edge Function: supabase/functions/razorpay-webhook/index.ts
-// Verifies BOTH Razorpay Webhooks (X-Razorpay-Signature) and post-checkout signatures
+// Handles BOTH:
+//   1. Post-checkout cryptographic HMAC-SHA256 verification (using RAZORPAY_CONNECTION_KEY / RAZORPAY_KEY_SECRET)
+//   2. Official Razorpay Server Webhooks (X-Razorpay-Signature verified with RAZORPAY_WEBHOOK_SECRET)
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
@@ -39,16 +41,20 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
-    const RAZORPAY_KEY_SECRET = Deno.env.get("RAZORPAY_KEY_SECRET");
-    const RAZORPAY_WEBHOOK_SECRET = Deno.env.get("RAZORPAY_WEBHOOK_SECRET") ?? RAZORPAY_KEY_SECRET;
+    const RAZORPAY_KEY_SECRET =
+      Deno.env.get("RAZORPAY_CONNECTION_KEY") || Deno.env.get("RAZORPAY_KEY_SECRET");
+    const RAZORPAY_WEBHOOK_SECRET =
+      Deno.env.get("RAZORPAY_WEBHOOK_SECRET") || RAZORPAY_KEY_SECRET;
     const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
     const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 
     if (!RAZORPAY_KEY_SECRET || !SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
-      return new Response(JSON.stringify({ error: "Missing server secrets." }), {
-        status: 500,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+      return new Response(
+        JSON.stringify({
+          error: "Missing Razorpay or Supabase server secrets (expected RAZORPAY_CONNECTION_KEY).",
+        }),
+        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
     }
 
     const rawBody = await req.text();
@@ -59,6 +65,7 @@ Deno.serve(async (req: Request) => {
     let verifiedPaymentId: string | null = null;
 
     if (webhookSig && RAZORPAY_WEBHOOK_SECRET) {
+      // Path A: Official Razorpay Webhook
       const expected = await hmacSha256Hex(RAZORPAY_WEBHOOK_SECRET, rawBody);
       if (!timingSafeEqual(expected, webhookSig)) {
         return new Response(JSON.stringify({ error: "Invalid webhook signature." }), {
@@ -86,6 +93,7 @@ Deno.serve(async (req: Request) => {
         payload.payload?.payment?.entity?.order_id ?? payload.payload?.order?.entity?.id ?? null;
       verifiedPaymentId = payload.payload?.payment?.entity?.id ?? null;
     } else {
+      // Path B: Client post-checkout verification (cryptographically verified with RAZORPAY_CONNECTION_KEY)
       const body = JSON.parse(rawBody) as {
         razorpay_order_id?: string;
         razorpay_payment_id?: string;
@@ -121,10 +129,15 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    // Look up payment record by either razorpay_order_id or razorpay_payment_id (idempotent)
+    const lookupFilter = verifiedPaymentId
+      ? `gateway_reference.eq.${verifiedRazorpayOrderId},gateway_reference.eq.${verifiedPaymentId}`
+      : `gateway_reference.eq.${verifiedRazorpayOrderId}`;
+
     const { data: paymentRow } = await supabase
       .from("payments")
       .select("id, order_id, status")
-      .eq("gateway_reference", verifiedRazorpayOrderId)
+      .or(lookupFilter)
       .maybeSingle();
 
     if (!paymentRow) {
@@ -134,6 +147,7 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    // Idempotent: only mark paid once
     if (paymentRow.status !== "paid") {
       await supabase
         .from("payments")
@@ -153,6 +167,7 @@ Deno.serve(async (req: Request) => {
         .select("id, order_number, coupon_code")
         .single();
 
+      // Increment coupon usage if applied
       if (updatedOrder?.coupon_code) {
         const { data: cpn } = await supabase
           .from("coupons")
