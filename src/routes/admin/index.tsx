@@ -1,17 +1,24 @@
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Activity,
   AlertTriangle,
+  CheckCircle2,
+  Eye,
+  EyeOff,
   IndianRupee,
   KeyRound,
+  LayoutDashboard,
   Lock,
   LogOut,
+  Mail,
   Megaphone,
   MessageSquare,
   Package,
   Plus,
   RefreshCw,
+  Search,
   ShieldCheck,
   ShoppingBag,
   Smartphone,
@@ -27,7 +34,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
   DialogContent,
@@ -52,7 +58,8 @@ export const Route = createFileRoute("/admin/")({
 
 type OrderStatus = Database["public"]["Enums"]["order_status"];
 type DiscountType = Database["public"]["Enums"]["discount_type"];
-type StockFilter = "all" | "in-stock" | "low-stock" | "out-of-stock";
+type StockFilter = "all" | "in-stock" | "low-stock" | "critical" | "out-of-stock";
+type AdminSection = "overview" | "products" | "orders" | "reviews" | "banners" | "coupons" | "activity";
 type VaultStage = "credentials" | "mfa-enroll" | "mfa-verify" | "locked" | "unlocked";
 
 const ORDER_STATUSES: readonly OrderStatus[] = [
@@ -99,12 +106,18 @@ interface BannersTableClient {
   };
 }
 
+type ReviewWithProduct = Tables<"reviews"> & {
+  products: { name: string; slug: string } | null;
+};
+
+type OrderWithItems = Tables<"orders"> & {
+  order_items: Tables<"order_items">[];
+};
+
 async function checkLockout(email: string): Promise<LockoutRow> {
   const client = supabase as unknown as SecurityRpcClient;
   const { data, error } = await client.rpc("check_admin_lockout", { _email: email });
-  if (error || !data || !data[0]) {
-    return { is_locked: false, failed_attempts: 0 };
-  }
+  if (error || !data || !data[0]) return { is_locked: false, failed_attempts: 0 };
   return data[0];
 }
 
@@ -114,9 +127,7 @@ async function recordAttempt(email: string, success: boolean): Promise<LockoutRo
     _email: email,
     _success: success,
   });
-  if (error || !data || !data[0]) {
-    return { is_locked: false, failed_attempts: 0 };
-  }
+  if (error || !data || !data[0]) return { is_locked: false, failed_attempts: 0 };
   return data[0];
 }
 
@@ -149,7 +160,6 @@ function AdminVaultRoute() {
     }
 
     setAuthBusy(true);
-
     const lockState = await checkLockout(cleanedEmail);
     if (lockState.is_locked) {
       setAuthBusy(false);
@@ -168,7 +178,7 @@ function AdminVaultRoute() {
       setAdminPassword("");
       if (updated.is_locked) {
         setStage("locked");
-        toast.error("Account locked after 3 failed attempts. Manual database reset required.");
+        toast.error("Account locked after 3 failed attempts. Manual SQL reset required.");
       } else {
         const remaining = Math.max(0, 3 - updated.failed_attempts);
         setAttemptsLeft(remaining);
@@ -192,9 +202,7 @@ function AdminVaultRoute() {
       } else {
         const remaining = Math.max(0, 3 - updated.failed_attempts);
         setAttemptsLeft(remaining);
-        toast.error(
-          `Not authorized as admin. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.`,
-        );
+        toast.error(`Not authorized as admin. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.`);
       }
       return;
     }
@@ -230,7 +238,7 @@ function AdminVaultRoute() {
     setAuthBusy(false);
     if (enrollError || !enrollData) {
       toast.error(
-        `Could not start Authenticator setup: ${enrollError?.message ?? "Enable TOTP MFA in Supabase Auth settings."}`,
+        `Authenticator setup error: ${enrollError?.message ?? "Enable TOTP MFA in Supabase Auth settings."}`,
       );
       return;
     }
@@ -253,11 +261,7 @@ function AdminVaultRoute() {
     const cleanedEmail = adminEmail.trim().toLocaleLowerCase();
     setAuthBusy(true);
 
-    const { error } = await supabase.auth.mfa.challengeAndVerify({
-      factorId,
-      code,
-    });
-
+    const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId, code });
     if (error) {
       const updated = await recordAttempt(cleanedEmail, false);
       setAuthBusy(false);
@@ -268,9 +272,7 @@ function AdminVaultRoute() {
       } else {
         const remaining = Math.max(0, 3 - updated.failed_attempts);
         setAttemptsLeft(remaining);
-        toast.error(
-          `Incorrect Authenticator code. ${remaining} attempt${remaining === 1 ? "" : "s"} left.`,
-        );
+        toast.error(`Incorrect code. ${remaining} attempt${remaining === 1 ? "" : "s"} left.`);
       }
       return;
     }
@@ -285,7 +287,7 @@ function AdminVaultRoute() {
 
   if (stage === "locked") {
     return (
-      <main className="min-h-[82vh] bg-[#080D19] px-4 py-16 text-white flex items-center justify-center">
+      <main className="flex min-h-[82vh] items-center justify-center bg-[#080D19] px-4 py-16 text-white">
         <div className="w-full max-w-md rounded-3xl border border-red-500/40 bg-[#101A2D] p-8 text-center shadow-2xl">
           <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400">
             <Lock className="h-7 w-7" />
@@ -311,10 +313,10 @@ function AdminVaultRoute() {
 
   if (stage === "credentials") {
     return (
-      <main className="min-h-[82vh] bg-gradient-to-b from-[#080D19] via-[#0C1426] to-[#080D19] px-4 py-14 text-white flex items-center justify-center">
+      <main className="flex min-h-[82vh] items-center justify-center bg-gradient-to-b from-[#080D19] via-[#0C1426] to-[#080D19] px-4 py-14 text-white">
         <form
           onSubmit={(e) => void handleCredentialsSubmit(e)}
-          className="w-full max-w-md space-y-5 rounded-3xl border border-[#245FFF]/35 bg-[#101A2D]/95 p-7 shadow-2xl shadow-[#245FFF]/10 backdrop-blur-md"
+          className="w-full max-w-md space-y-5 rounded-3xl border border-[#245FFF]/35 bg-[#101A2D]/95 p-7 shadow-2xl shadow-[#245FFF]/10"
         >
           <div className="inline-flex items-center gap-1.5 rounded-full border border-[#4789FF]/30 bg-[#245FFF]/20 px-3 py-1 text-[11px] font-bold uppercase tracking-widest text-[#9FC5FF]">
             <Lock className="h-3 w-3 text-[#FF6538]" /> ADMIN VAULT · STEP 1 OF 2
@@ -327,7 +329,6 @@ function AdminVaultRoute() {
               Fresh admin credentials are always required. Account locks after 3 failed attempts.
             </p>
           </div>
-
           <div className="space-y-1.5">
             <Label htmlFor="vault-email" className="text-white/80">Admin Email</Label>
             <Input
@@ -340,7 +341,6 @@ function AdminVaultRoute() {
               className="h-11 border-white/15 bg-[#080D19] text-white placeholder:text-white/35"
             />
           </div>
-
           <div className="space-y-1.5">
             <Label htmlFor="vault-password" className="text-white/80">Admin Password</Label>
             <Input
@@ -353,14 +353,11 @@ function AdminVaultRoute() {
               className="h-11 border-white/15 bg-[#080D19] text-white placeholder:text-white/35"
             />
           </div>
-
           {attemptsLeft < 3 && (
             <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
-              Warning: {attemptsLeft} attempt{attemptsLeft === 1 ? "" : "s"} remaining before
-              database lockout.
+              Warning: {attemptsLeft} attempt{attemptsLeft === 1 ? "" : "s"} remaining before lockout.
             </p>
           )}
-
           <Button
             type="submit"
             disabled={authBusy}
@@ -375,46 +372,37 @@ function AdminVaultRoute() {
 
   if (stage === "mfa-enroll" || stage === "mfa-verify") {
     return (
-      <main className="min-h-[82vh] bg-[#080D19] px-4 py-14 text-white flex items-center justify-center">
+      <main className="flex min-h-[82vh] items-center justify-center bg-[#080D19] px-4 py-14 text-white">
         <form
           onSubmit={(e) => void handleTotpVerify(e)}
-          className="w-full max-w-md space-y-5 rounded-3xl border border-[#245FFF]/35 bg-[#101A2D] p-7 shadow-2xl shadow-[#245FFF]/10"
+          className="w-full max-w-md space-y-5 rounded-3xl border border-[#245FFF]/35 bg-[#101A2D] p-7 shadow-2xl"
         >
           <div className="inline-flex items-center gap-1.5 rounded-full border border-[#4789FF]/30 bg-[#245FFF]/20 px-3 py-1 text-[11px] font-bold uppercase tracking-widest text-[#9FC5FF]">
             <Smartphone className="h-3 w-3 text-[#FF6538]" /> ADMIN VAULT · STEP 2 OF 2
           </div>
-
           <div>
             <h1 className="font-display text-2xl font-bold uppercase tracking-tight text-white">
               {stage === "mfa-enroll" ? "Link Authenticator App" : "Enter Authenticator Code"}
             </h1>
             <p className="mt-1 text-xs text-[#9FB0CC]">
               {stage === "mfa-enroll"
-                ? "Scan this QR code in Google Authenticator or Authy, then enter the 6-digit code below."
+                ? "Scan this QR code in Google Authenticator or Authy, then enter the 6-digit code."
                 : "Enter the current 6-digit code from your linked Authenticator app."}
             </p>
           </div>
-
           {stage === "mfa-enroll" && qrCodeSvg && (
-            <div className="space-y-3 rounded-2xl border border-white/10 bg-white p-4 text-center text-[#080D19]">
-              <img
-                src={qrCodeSvg}
-                alt="Scan with Authenticator App"
-                className="mx-auto h-44 w-44 object-contain"
-              />
+            <div className="space-y-3 rounded-2xl bg-white p-4 text-center text-[#080D19]">
+              <img src={qrCodeSvg} alt="Authenticator QR" className="mx-auto h-44 w-44 object-contain" />
               {totpSecret && (
                 <div className="rounded-lg bg-slate-100 px-3 py-2 text-[11px]">
                   <span className="block text-slate-500">Manual setup key:</span>
-                  <code className="font-mono font-bold tracking-wider text-[#080D19] break-all">
-                    {totpSecret}
-                  </code>
+                  <code className="break-all font-mono font-bold tracking-wider">{totpSecret}</code>
                 </div>
               )}
             </div>
           )}
-
           <div className="space-y-1.5">
-            <Label htmlFor="totp-code" className="text-white/80">6-Digit Authenticator Code</Label>
+            <Label htmlFor="totp-code" className="text-white/80">6-Digit Code</Label>
             <div className="relative flex items-center">
               <KeyRound className="pointer-events-none absolute left-3.5 h-4 w-4 text-white/40" />
               <Input
@@ -429,18 +417,12 @@ function AdminVaultRoute() {
               />
             </div>
           </div>
-
           <Button
             type="submit"
             disabled={authBusy}
             className="h-11 w-full rounded-full bg-[#245FFF] font-semibold text-white hover:bg-[#4789FF]"
           >
-            <ShieldCheck className="h-4 w-4" />{" "}
-            {authBusy
-              ? "Verifying..."
-              : stage === "mfa-enroll"
-                ? "Link & Unlock Panel"
-                : "Verify & Unlock Panel"}
+            <ShieldCheck className="h-4 w-4" /> {authBusy ? "Verifying..." : "Verify & Unlock Panel"}
           </Button>
         </form>
       </main>
@@ -448,7 +430,7 @@ function AdminVaultRoute() {
   }
 
   return (
-    <UnlockedAdminDashboard
+    <UnlockedAdminCommandCenter
       adminEmail={adminEmail}
       onLockVault={() => {
         setStage("credentials");
@@ -459,7 +441,7 @@ function AdminVaultRoute() {
   );
 }
 
-function UnlockedAdminDashboard({
+function UnlockedAdminCommandCenter({
   adminEmail,
   onLockVault,
 }: {
@@ -467,14 +449,12 @@ function UnlockedAdminDashboard({
   onLockVault: () => void;
 }) {
   const queryClient = useQueryClient();
+  const [section, setSection] = useState<AdminSection>("overview");
 
   const categoriesQuery = useQuery({
     queryKey: ["admin-categories"],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("categories")
-        .select("*")
-        .order("sort_order", { ascending: true });
+      const { data, error } = await supabase.from("categories").select("*").order("sort_order");
       if (error) throw error;
       return data ?? [];
     },
@@ -482,30 +462,43 @@ function UnlockedAdminDashboard({
 
   const productsQuery = useQuery({
     queryKey: ["admin-products"],
+    staleTime: 0,
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("products")
-        .select("*")
-        .order("sort_order", { ascending: true });
+      const { data, error } = await supabase.from("products").select("*").order("sort_order");
       if (error) throw error;
       return data ?? [];
     },
   });
 
-  const ordersQuery = useQuery({
+  const ordersQuery = useQuery<OrderWithItems[]>({
     queryKey: ["admin-orders"],
+    staleTime: 0,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("orders")
         .select("*, order_items(*)")
         .order("placed_at", { ascending: false });
       if (error) throw error;
-      return data ?? [];
+      return (data ?? []) as OrderWithItems[];
+    },
+  });
+
+  const reviewsQuery = useQuery<ReviewWithProduct[]>({
+    queryKey: ["admin-reviews"],
+    staleTime: 0,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("reviews")
+        .select("*, products(name, slug)")
+        .order("created_at", { ascending: false });
+      if (error) throw error;
+      return (data ?? []) as ReviewWithProduct[];
     },
   });
 
   const couponsQuery = useQuery({
     queryKey: ["admin-coupons"],
+    staleTime: 0,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("coupons")
@@ -518,6 +511,7 @@ function UnlockedAdminDashboard({
 
   const bannersQuery = useQuery({
     queryKey: ["admin-banners"],
+    staleTime: 0,
     queryFn: async () => {
       const client = supabase as unknown as BannersTableClient;
       const { data, error } = await client
@@ -529,20 +523,37 @@ function UnlockedAdminDashboard({
     },
   });
 
-  const reviewsQuery = useQuery({
-    queryKey: ["admin-reviews"],
+  const movementsQuery = useQuery({
+    queryKey: ["admin-movements"],
+    staleTime: 0,
     queryFn: async () => {
       const { data, error } = await supabase
-        .from("reviews")
+        .from("inventory_movements")
         .select("*")
-        .order("created_at", { ascending: false });
-      if (error) throw error;
+        .order("created_at", { ascending: false })
+        .limit(30);
+      if (error) return [];
+      return data ?? [];
+    },
+  });
+
+  const subscribersQuery = useQuery({
+    queryKey: ["admin-subscribers"],
+    staleTime: 0,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("newsletter_subscribers")
+        .select("*")
+        .order("subscribed_at", { ascending: false })
+        .limit(50);
+      if (error) return [];
       return data ?? [];
     },
   });
 
   const settingsQuery = useQuery({
     queryKey: ["admin-settings"],
+    staleTime: 0,
     queryFn: async () => {
       const { data, error } = await supabase.from("site_settings").select("*");
       if (error) throw error;
@@ -551,11 +562,16 @@ function UnlockedAdminDashboard({
   });
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [productSearch, setProductSearch] = useState("");
   const [stockFilter, setStockFilter] = useState<StockFilter>("all");
+  const [orderSearch, setOrderSearch] = useState("");
+  const [orderStatusFilter, setOrderStatusFilter] = useState<"all" | OrderStatus>("all");
+  const [reviewFilter, setReviewFilter] = useState<"all" | "pending" | "published">("all");
+
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
   const [stockDrafts, setStockDrafts] = useState<Record<string, string>>({});
 
-  // Add Product modal state
+  // Add Product modal
   const [addOpen, setAddOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [newSlug, setNewSlug] = useState("");
@@ -567,14 +583,13 @@ function UnlockedAdminDashboard({
   const [newImageUrl, setNewImageUrl] = useState("");
   const [newDescription, setNewDescription] = useState("");
 
-  // Coupon state
+  // Coupons / Banners / Campaign
   const [couponCode, setCouponCode] = useState("");
   const [couponKind, setCouponKind] = useState<DiscountType>("percentage");
   const [couponValue, setCouponValue] = useState("10");
   const [couponMinOrder, setCouponMinOrder] = useState("0");
   const [couponExpiry, setCouponExpiry] = useState("");
 
-  // Banner state
   const [bannerBadge, setBannerBadge] = useState("⚡ FLASH DEAL");
   const [bannerHeadline, setBannerHeadline] = useState("");
   const [bannerSubtext, setBannerSubtext] = useState("");
@@ -582,51 +597,74 @@ function UnlockedAdminDashboard({
   const [bannerCtaLink, setBannerCtaLink] = useState("/shop");
   const [bannerGradient, setBannerGradient] = useState<string>(BANNER_GRADIENT_PRESETS[0].value);
 
-  // Campaign state
   const [campaignHeadline, setCampaignHeadline] = useState("");
   const [campaignSubhead, setCampaignSubhead] = useState("");
 
   const categories = categoriesQuery.data ?? [];
   const products = productsQuery.data ?? [];
   const orders = ordersQuery.data ?? [];
+  const reviews = reviewsQuery.data ?? [];
   const coupons = couponsQuery.data ?? [];
   const banners = bannersQuery.data ?? [];
-  const reviews = reviewsQuery.data ?? [];
+  const movements = movementsQuery.data ?? [];
+  const subscribers = subscribersQuery.data ?? [];
   const settings = settingsQuery.data ?? [];
 
-  const filteredProducts = products.filter((product) => {
-    if (stockFilter === "in-stock") return product.stock_qty === null || product.stock_qty > 5;
-    if (stockFilter === "low-stock")
-      return product.stock_qty !== null && product.stock_qty > 0 && product.stock_qty <= 5;
-    if (stockFilter === "out-of-stock") return product.stock_qty === 0;
-    return true;
-  });
+  const filteredProducts = useMemo(() => {
+    const q = productSearch.trim().toLowerCase();
+    return products.filter((p) => {
+      if (q && !`${p.name} ${p.slug}`.toLowerCase().includes(q)) return false;
+      if (stockFilter === "in-stock") return p.stock_qty !== null && p.stock_qty >= 6;
+      if (stockFilter === "low-stock") return p.stock_qty !== null && p.stock_qty >= 3 && p.stock_qty <= 5;
+      if (stockFilter === "critical") return p.stock_qty === 1 || p.stock_qty === 2;
+      if (stockFilter === "out-of-stock") return p.stock_qty === 0;
+      return true;
+    });
+  }, [products, productSearch, stockFilter]);
 
-  const nonCancelledOrders = orders.filter((o) => o.status !== "cancelled");
-  const pendingFulfillment = orders.filter(
-    (o) => o.status === "placed" || o.status === "processing",
-  ).length;
-  const lowStockCount = products.filter((p) => p.stock_qty !== null && p.stock_qty <= 5).length;
-  const totalRevenue = nonCancelledOrders.reduce(
-    (sum, o) => sum + (o.total_inr ?? o.subtotal_inr),
-    0,
+  const filteredOrders = useMemo(() => {
+    const q = orderSearch.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (orderStatusFilter !== "all" && o.status !== orderStatusFilter) return false;
+      if (q && !`${o.order_number} ${o.recipient_name} ${o.email}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [orders, orderSearch, orderStatusFilter]);
+
+  const filteredReviews = useMemo(
+    () =>
+      reviews.filter((r) => {
+        if (reviewFilter === "pending") return !r.is_published;
+        if (reviewFilter === "published") return r.is_published;
+        return true;
+      }),
+    [reviews, reviewFilter],
   );
-  const averageOrderValue =
-    nonCancelledOrders.length > 0 ? Math.round(totalRevenue / nonCancelledOrders.length) : 0;
 
-  async function refreshAll() {
+  const paidRevenue = orders
+    .filter((o) => o.payment_status === "paid" && o.status !== "cancelled")
+    .reduce((sum, o) => sum + (o.total_inr ?? o.subtotal_inr), 0);
+  const pendingOrders = orders.filter((o) => o.status === "placed" || o.status === "processing").length;
+  const deliveredOrders = orders.filter((o) => o.status === "delivered").length;
+  const pendingReviewsCount = reviews.filter((r) => !r.is_published).length;
+  const criticalOrLowStock = products.filter((p) => p.stock_qty !== null && p.stock_qty <= 5).length;
+
+  async function syncStorefront() {
     setBusyKey("refresh");
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["admin-products"] }),
       queryClient.invalidateQueries({ queryKey: ["admin-orders"] }),
+      queryClient.invalidateQueries({ queryKey: ["admin-reviews"] }),
       queryClient.invalidateQueries({ queryKey: ["admin-coupons"] }),
       queryClient.invalidateQueries({ queryKey: ["admin-banners"] }),
-      queryClient.invalidateQueries({ queryKey: ["admin-reviews"] }),
-      queryClient.invalidateQueries({ queryKey: ["admin-settings"] }),
+      queryClient.invalidateQueries({ queryKey: ["admin-movements"] }),
+      queryClient.invalidateQueries({ queryKey: ["admin-subscribers"] }),
       queryClient.invalidateQueries({ queryKey: ["catalog", "products"] }),
+      queryClient.invalidateQueries({ queryKey: ["catalog", "promotional-banners"] }),
+      queryClient.invalidateQueries({ queryKey: ["catalog", "public-settings"] }),
     ]);
     setBusyKey(null);
-    toast.success("Dashboard synced.");
+    toast.success("All data synced live.");
   }
 
   async function createProduct(event: FormEvent<HTMLFormElement>) {
@@ -636,19 +674,13 @@ function UnlockedAdminDashboard({
     const categoryId = newCategoryId || categories[0]?.id || "";
     const parsedPrice = Number(newPrice);
     const parsedStock = Number(newStock);
-
     if (!cleanedName || !cleanedSlug || !categoryId || !Number.isFinite(parsedPrice) || parsedPrice < 1) {
       toast.error("Fill in product name, category, and a valid INR price.");
       return;
     }
-
     const specs: Record<string, Json> = {};
-    if (newWattage.trim() && Number.isFinite(Number(newWattage))) {
-      specs["wattage_w"] = Number(newWattage);
-    }
-    if (newConnector.trim()) {
-      specs["connector"] = newConnector.trim();
-    }
+    if (newWattage.trim() && Number.isFinite(Number(newWattage))) specs["wattage_w"] = Number(newWattage);
+    if (newConnector.trim()) specs["connector"] = newConnector.trim();
 
     setBusyKey("create-product");
     const { data: inserted, error } = await supabase
@@ -671,7 +703,7 @@ function UnlockedAdminDashboard({
 
     if (error || !inserted) {
       setBusyKey(null);
-      toast.error(`Couldn't add product: ${error?.message ?? "Check RLS permissions."}`);
+      toast.error(`Couldn't add product: ${error?.message ?? "RLS error"}`);
       return;
     }
 
@@ -697,31 +729,24 @@ function UnlockedAdminDashboard({
     setNewConnector("");
     setNewImageUrl("");
     setNewDescription("");
-    toast.success(`${cleanedName} added to AMBLAZE store!`);
-    await queryClient.invalidateQueries({ queryKey: ["admin-products"] });
-    await queryClient.invalidateQueries({ queryKey: ["catalog", "products"] });
+    toast.success(`${cleanedName} published live!`);
+    await syncStorefront();
   }
 
   async function deleteProduct(product: Tables<"products">) {
-    if (typeof window !== "undefined") {
-      const confirmed = window.confirm(
-        `Permanently remove "${product.name}" from the website? This cannot be undone.`,
-      );
-      if (!confirmed) return;
+    if (typeof window !== "undefined" && !window.confirm(`Permanently remove "${product.name}"?`)) {
+      return;
     }
-
     setBusyKey(`del-prod-${product.id}`);
     await supabase.from("product_images").delete().eq("product_id", product.id);
     const { error } = await supabase.from("products").delete().eq("id", product.id);
     setBusyKey(null);
-
     if (error) {
-      toast.error(`Couldn't remove product: ${error.message}`);
+      toast.error(`Remove failed: ${error.message}`);
       return;
     }
-    toast.success(`Removed "${product.name}" from the catalog.`);
-    await queryClient.invalidateQueries({ queryKey: ["admin-products"] });
-    await queryClient.invalidateQueries({ queryKey: ["catalog", "products"] });
+    toast.success(`Removed "${product.name}".`);
+    await syncStorefront();
   }
 
   async function saveProductPrice(product: Tables<"products">) {
@@ -738,64 +763,39 @@ function UnlockedAdminDashboard({
       .eq("id", product.id)
       .select("id");
     setBusyKey(null);
-
-    if (error) {
-      toast.error(`Price update failed: ${error.message}`);
-      return;
-    }
-    if (!data || data.length === 0) {
-      toast.error("Update blocked by database RLS policy.");
+    if (error || !data?.length) {
+      toast.error(error?.message ?? "Update blocked by RLS.");
       return;
     }
     toast.success(`Price updated to ${formatPrice(Math.round(parsed))}`);
-    await queryClient.invalidateQueries({ queryKey: ["admin-products"] });
-    await queryClient.invalidateQueries({ queryKey: ["catalog", "products"] });
+    await syncStorefront();
   }
 
   async function setProductStockExact(product: Tables<"products">, nextQty: number, reason: string) {
     const safeQty = Math.max(0, Math.round(nextQty));
     setBusyKey(`stock-${product.id}`);
-
-    // Strictly uses stock_qty
     const rpcRes = await supabase.rpc("set_product_stock", {
       _product_id: product.id,
       _quantity: safeQty,
       _reason: reason,
     });
-
     if (rpcRes.error) {
-      const fallback = await supabase
+      const fb = await supabase
         .from("products")
         .update({ stock_qty: safeQty })
         .eq("id", product.id)
         .select("id");
       setBusyKey(null);
-      if (fallback.error) {
-        toast.error(`Stock update failed: ${fallback.error.message}`);
-        return;
-      }
-      if (!fallback.data || fallback.data.length === 0) {
-        toast.error("Stock update blocked by database RLS policy.");
+      if (fb.error || !fb.data?.length) {
+        toast.error(fb.error?.message ?? "Stock update blocked by RLS.");
         return;
       }
     } else {
       setBusyKey(null);
     }
-
     setStockDrafts((prev) => ({ ...prev, [product.id]: String(safeQty) }));
-    toast.success(`Stock for ${product.name} set to ${safeQty}`);
-    await queryClient.invalidateQueries({ queryKey: ["admin-products"] });
-    await queryClient.invalidateQueries({ queryKey: ["catalog", "products"] });
-  }
-
-  async function saveProductStock(product: Tables<"products">) {
-    const raw = stockDrafts[product.id] ?? String(product.stock_qty ?? 0);
-    const parsed = Number(raw);
-    if (!Number.isInteger(parsed) || parsed < 0) {
-      toast.error("Enter a valid non-negative whole number.");
-      return;
-    }
-    await setProductStockExact(product, parsed, "Admin dashboard inline stock edit");
+    toast.success(`Stock updated to ${safeQty}`);
+    await syncStorefront();
   }
 
   async function toggleProductFlag(
@@ -811,18 +811,11 @@ function UnlockedAdminDashboard({
       .eq("id", product.id)
       .select("id");
     setBusyKey(null);
-
-    if (error) {
-      toast.error(`Update failed: ${error.message}`);
+    if (error || !data?.length) {
+      toast.error(error?.message ?? "Toggle blocked by RLS.");
       return;
     }
-    if (!data || data.length === 0) {
-      toast.error("Toggle blocked by database RLS policy.");
-      return;
-    }
-    toast.success(`${product.name} updated.`);
-    await queryClient.invalidateQueries({ queryKey: ["admin-products"] });
-    await queryClient.invalidateQueries({ queryKey: ["catalog", "products"] });
+    await syncStorefront();
   }
 
   async function updateOrderStatus(orderId: string, status: OrderStatus) {
@@ -833,17 +826,41 @@ function UnlockedAdminDashboard({
       .eq("id", orderId)
       .select("id");
     setBusyKey(null);
-
-    if (error) {
-      toast.error(`Order update failed: ${error.message}`);
+    if (error || !data?.length) {
+      toast.error(error?.message ?? "Order update blocked.");
       return;
     }
-    if (!data || data.length === 0) {
-      toast.error("Order update blocked by database RLS policy.");
-      return;
-    }
-    toast.success(`Order status updated to ${status}`);
+    toast.success(`Order updated to ${status}`);
     await queryClient.invalidateQueries({ queryKey: ["admin-orders"] });
+  }
+
+  async function toggleReview(review: ReviewWithProduct, next: boolean) {
+    setBusyKey(`rev-${review.id}`);
+    const { error } = await supabase
+      .from("reviews")
+      .update({ is_published: next })
+      .eq("id", review.id);
+    setBusyKey(null);
+    if (error) {
+      toast.error(`Review update failed: ${error.message}`);
+      return;
+    }
+    toast.success(next ? "Review published live!" : "Review hidden from storefront.");
+    await queryClient.invalidateQueries({ queryKey: ["admin-reviews"] });
+    await queryClient.invalidateQueries({ queryKey: ["product-reviews", review.product_id] });
+  }
+
+  async function deleteReview(review: ReviewWithProduct) {
+    setBusyKey(`del-rev-${review.id}`);
+    const { error } = await supabase.from("reviews").delete().eq("id", review.id);
+    setBusyKey(null);
+    if (error) {
+      toast.error(`Delete failed: ${error.message}`);
+      return;
+    }
+    toast.success("Review deleted.");
+    await queryClient.invalidateQueries({ queryKey: ["admin-reviews"] });
+    await queryClient.invalidateQueries({ queryKey: ["product-reviews", review.product_id] });
   }
 
   async function createBanner(event: FormEvent<HTMLFormElement>) {
@@ -865,16 +882,14 @@ function UnlockedAdminDashboard({
       sort_order: banners.length,
     });
     setBusyKey(null);
-
     if (error) {
       toast.error(`Banner error: ${error.message}`);
       return;
     }
     setBannerHeadline("");
     setBannerSubtext("");
-    toast.success("Promotional banner added!");
-    await queryClient.invalidateQueries({ queryKey: ["admin-banners"] });
-    await queryClient.invalidateQueries({ queryKey: ["catalog", "promotional-banners"] });
+    toast.success("Banner added live!");
+    await syncStorefront();
   }
 
   async function toggleBanner(banner: PromotionalBanner, isActive: boolean) {
@@ -885,14 +900,11 @@ function UnlockedAdminDashboard({
       .update({ is_active: isActive })
       .eq("id", banner.id);
     setBusyKey(null);
-
     if (error) {
-      toast.error(`Banner toggle failed: ${error.message}`);
+      toast.error(error.message);
       return;
     }
-    toast.success(isActive ? "Banner enabled." : "Banner paused.");
-    await queryClient.invalidateQueries({ queryKey: ["admin-banners"] });
-    await queryClient.invalidateQueries({ queryKey: ["catalog", "promotional-banners"] });
+    await syncStorefront();
   }
 
   async function deleteBanner(id: string) {
@@ -900,41 +912,12 @@ function UnlockedAdminDashboard({
     const client = supabase as unknown as BannersTableClient;
     const { error } = await client.from("promotional_banners").delete().eq("id", id);
     setBusyKey(null);
-
     if (error) {
-      toast.error(`Delete failed: ${error.message}`);
+      toast.error(error.message);
       return;
     }
     toast.success("Banner removed.");
-    await queryClient.invalidateQueries({ queryKey: ["admin-banners"] });
-    await queryClient.invalidateQueries({ queryKey: ["catalog", "promotional-banners"] });
-  }
-
-  async function toggleReview(review: Tables<"reviews">, next: boolean) {
-    setBusyKey(`rev-${review.id}`);
-    const { error } = await supabase
-      .from("reviews")
-      .update({ is_published: next })
-      .eq("id", review.id);
-    setBusyKey(null);
-    if (error) {
-      toast.error(`Review update failed: ${error.message}`);
-      return;
-    }
-    toast.success(next ? "Review published." : "Review hidden.");
-    await queryClient.invalidateQueries({ queryKey: ["admin-reviews"] });
-  }
-
-  async function deleteReview(id: string) {
-    setBusyKey(`del-rev-${id}`);
-    const { error } = await supabase.from("reviews").delete().eq("id", id);
-    setBusyKey(null);
-    if (error) {
-      toast.error(`Delete failed: ${error.message}`);
-      return;
-    }
-    toast.success("Review deleted.");
-    await queryClient.invalidateQueries({ queryKey: ["admin-reviews"] });
+    await syncStorefront();
   }
 
   async function createCoupon(event: FormEvent<HTMLFormElement>) {
@@ -943,7 +926,7 @@ function UnlockedAdminDashboard({
     const value = Number(couponValue);
     const minOrder = Number(couponMinOrder) || 0;
     if (!code || !Number.isFinite(value) || value <= 0) {
-      toast.error("Enter a valid coupon code and positive discount value.");
+      toast.error("Enter a valid coupon code and discount value.");
       return;
     }
     setBusyKey("create-coupon");
@@ -956,34 +939,36 @@ function UnlockedAdminDashboard({
       is_active: true,
     });
     setBusyKey(null);
-
     if (error) {
       toast.error(`Coupon error: ${error.message}`);
       return;
     }
     setCouponCode("");
-    toast.success(`Coupon ${code} created.`);
+    toast.success(`Coupon ${code} is now live!`);
     await queryClient.invalidateQueries({ queryKey: ["admin-coupons"] });
   }
 
   async function toggleCoupon(coupon: Tables<"coupons">, next: boolean) {
     setBusyKey(`coupon-${coupon.id}`);
-    const { data, error } = await supabase
-      .from("coupons")
-      .update({ is_active: next })
-      .eq("id", coupon.id)
-      .select("id");
+    const { error } = await supabase.from("coupons").update({ is_active: next }).eq("id", coupon.id);
     setBusyKey(null);
-
     if (error) {
-      toast.error(`Coupon update failed: ${error.message}`);
+      toast.error(error.message);
       return;
     }
-    if (!data || data.length === 0) {
-      toast.error("Coupon update blocked by database RLS policy.");
+    toast.success(`Coupon ${coupon.code} ${next ? "enabled" : "disabled"}.`);
+    await queryClient.invalidateQueries({ queryKey: ["admin-coupons"] });
+  }
+
+  async function deleteCoupon(id: string) {
+    setBusyKey(`del-cpn-${id}`);
+    const { error } = await supabase.from("coupons").delete().eq("id", id);
+    setBusyKey(null);
+    if (error) {
+      toast.error(error.message);
       return;
     }
-    toast.success(`Coupon ${coupon.code} ${next ? "activated" : "disabled"}.`);
+    toast.success("Coupon deleted.");
     await queryClient.invalidateQueries({ queryKey: ["admin-coupons"] });
   }
 
@@ -994,7 +979,6 @@ function UnlockedAdminDashboard({
       campaignHeadline.trim() || settingText(currentCampaign, "headline", "YOUR DAY DOESN'T WAIT.");
     const nextSubhead =
       campaignSubhead.trim() || settingText(currentCampaign, "subhead", "WHY SHOULD YOUR CHARGER?");
-
     setBusyKey("campaign");
     const { error } = await supabase.from("site_settings").upsert(
       {
@@ -1005,29 +989,37 @@ function UnlockedAdminDashboard({
       { onConflict: "setting_key" },
     );
     setBusyKey(null);
-
     if (error) {
-      toast.error(`Campaign save failed: ${error.message}`);
+      toast.error(error.message);
       return;
     }
-    toast.success("Homepage campaign copy updated.");
-    await queryClient.invalidateQueries({ queryKey: ["admin-settings"] });
-    await queryClient.invalidateQueries({ queryKey: ["catalog", "public-settings"] });
+    toast.success("Homepage campaign copy updated live!");
+    await syncStorefront();
   }
 
+  const navItems: { id: AdminSection; label: string; icon: typeof LayoutDashboard; badge?: number | undefined }[] = [
+    { id: "overview", label: "Overview", icon: LayoutDashboard },
+    { id: "products", label: "Products", icon: Package, badge: criticalOrLowStock || undefined },
+    { id: "orders", label: "Orders", icon: ShoppingBag, badge: pendingOrders || undefined },
+    { id: "reviews", label: "Reviews", icon: MessageSquare, badge: pendingReviewsCount || undefined },
+    { id: "banners", label: "Banners & Copy", icon: Megaphone },
+    { id: "coupons", label: "Coupons", icon: Tag },
+    { id: "activity", label: "Audit & Leads", icon: Activity },
+  ];
+
   return (
-    <main className="min-h-screen bg-[#080D19] px-3 py-8 text-white sm:px-6 md:py-12">
-      <div className="mx-auto w-full max-w-[1360px]">
-        {/* Header Bar */}
-        <div className="mb-8 flex flex-col gap-4 rounded-3xl border border-[#245FFF]/25 bg-gradient-to-r from-[#101A2D] via-[#0E182B] to-[#162849] p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+    <main className="min-h-screen bg-[#080D19] px-3 py-6 text-white sm:px-6 md:py-10">
+      <div className="mx-auto w-full max-w-[1400px]">
+        {/* Top Command Header */}
+        <header className="mb-6 flex flex-col gap-4 rounded-3xl border border-[#245FFF]/25 bg-gradient-to-r from-[#101A2D] via-[#0E182B] to-[#162849] p-5 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-0.5 text-[10px] font-bold uppercase tracking-widest text-emerald-300">
-              <ShieldCheck className="h-3 w-3" /> 2FA VERIFIED SESSION
+              <ShieldCheck className="h-3 w-3" /> 2FA VERIFIED COMMAND CENTER
             </div>
-            <h1 className="mt-2 font-display text-2xl font-bold tracking-tight uppercase text-white sm:text-3xl">
-              AMBLAZE Command Center
+            <h1 className="mt-2 font-display text-2xl font-bold uppercase tracking-tight sm:text-3xl">
+              AMBLAZE Operations
             </h1>
-            <p className="mt-0.5 text-xs text-[#9FB0CC]">{adminEmail}</p>
+            <p className="text-xs text-[#9FB0CC]">{adminEmail}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -1041,7 +1033,7 @@ function UnlockedAdminDashboard({
               type="button"
               variant="outline"
               disabled={busyKey === "refresh"}
-              onClick={() => void refreshAll()}
+              onClick={() => void syncStorefront()}
               className="h-10 rounded-full border-white/20 bg-white/5 text-white hover:bg-white/10"
             >
               <RefreshCw className={`h-4 w-4 ${busyKey === "refresh" ? "animate-spin" : ""}`} /> Sync
@@ -1055,618 +1047,798 @@ function UnlockedAdminDashboard({
               <LogOut className="h-4 w-4" /> Lock
             </Button>
           </div>
-        </div>
+        </header>
 
-        {/* KPI Cards */}
-        <section className="mb-8 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-          <div className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4 sm:p-5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
-              <IndianRupee className="h-5 w-5" />
-            </div>
-            <p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-[#9FB0CC]">
-              Total Revenue
-            </p>
-            <strong className="mt-1 block font-display text-xl text-white sm:text-2xl">
-              {formatPrice(totalRevenue)}
-            </strong>
-          </div>
-          <div className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4 sm:p-5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FF6538]/15 text-[#FF6538]">
-              <ShoppingBag className="h-5 w-5" />
-            </div>
-            <p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-[#9FB0CC]">
-              Pending Orders
-            </p>
-            <strong className="mt-1 block font-display text-xl text-white sm:text-2xl">
-              {pendingFulfillment}
-            </strong>
-          </div>
-          <div className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4 sm:p-5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#245FFF]/20 text-[#4789FF]">
-              <TrendingUp className="h-5 w-5" />
-            </div>
-            <p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-[#9FB0CC]">
-              Avg Order Value
-            </p>
-            <strong className="mt-1 block font-display text-xl text-white sm:text-2xl">
-              {formatPrice(averageOrderValue)}
-            </strong>
-          </div>
-          <div className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4 sm:p-5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
-              <AlertTriangle className="h-5 w-5" />
-            </div>
-            <p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-[#9FB0CC]">
-              Low Stock Alerts
-            </p>
-            <strong className="mt-1 block font-display text-xl text-white sm:text-2xl">
-              {lowStockCount}{" "}
-              <span className="text-xs font-normal text-[#9FB0CC]">/ {products.length} SKUs</span>
-            </strong>
-          </div>
-        </section>
-
-        {/* Main Tabs */}
-        <Tabs defaultValue="products">
-          <div className="overflow-x-auto pb-1">
-            <TabsList className="inline-flex h-auto min-w-full justify-start gap-1 rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-1.5 text-white/75 sm:min-w-0">
-              <TabsTrigger value="products" className="rounded-xl px-4 py-2 text-xs sm:text-sm">
-                Products ({products.length})
-              </TabsTrigger>
-              <TabsTrigger value="orders" className="rounded-xl px-4 py-2 text-xs sm:text-sm">
-                Orders ({orders.length})
-              </TabsTrigger>
-              <TabsTrigger value="banners" className="rounded-xl px-4 py-2 text-xs sm:text-sm">
-                Banners ({banners.length})
-              </TabsTrigger>
-              <TabsTrigger value="reviews" className="rounded-xl px-4 py-2 text-xs sm:text-sm">
-                Reviews ({reviews.length})
-              </TabsTrigger>
-              <TabsTrigger value="coupons" className="rounded-xl px-4 py-2 text-xs sm:text-sm">
-                Coupons
-              </TabsTrigger>
-              <TabsTrigger value="marketing" className="rounded-xl px-4 py-2 text-xs sm:text-sm">
-                Campaign
-              </TabsTrigger>
-            </TabsList>
-          </div>
-
-          {/* PRODUCTS TAB */}
-          <TabsContent value="products" className="mt-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                {(
-                  [
-                    ["all", "All SKUs"],
-                    ["in-stock", "In Stock"],
-                    ["low-stock", "Low Stock (≤5)"],
-                    ["out-of-stock", "Out of Stock"],
-                  ] as const
-                ).map(([key, label]) => (
-                  <Button
-                    key={key}
-                    type="button"
-                    size="sm"
-                    variant={stockFilter === key ? "default" : "outline"}
-                    className={
-                      stockFilter === key
-                        ? "h-9 rounded-full bg-[#FF6538] px-4 text-white hover:bg-[#FF8A54]"
-                        : "h-9 rounded-full border-white/20 bg-white/5 px-4 text-white hover:bg-white/10"
-                    }
-                    onClick={() => setStockFilter(key)}
-                  >
-                    {label}
-                  </Button>
-                ))}
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => setAddOpen(true)}
-                className="h-9 rounded-full bg-[#245FFF] px-4 text-white hover:bg-[#4789FF]"
-              >
-                <Plus className="h-4 w-4" /> New Product
-              </Button>
-            </div>
-
-            <div className="space-y-3">
-              {filteredProducts.map((product) => (
-                <div
-                  key={product.id}
-                  className="grid grid-cols-1 gap-4 rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4 sm:p-5 lg:grid-cols-12 lg:items-center"
+        {/* Responsive Navigation Shell */}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <nav
+            aria-label="Admin sections"
+            className="flex gap-1.5 overflow-x-auto pb-1 lg:col-span-3 lg:flex-col lg:overflow-visible xl:col-span-2"
+          >
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = section === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSection(item.id)}
+                  className={`flex shrink-0 items-center justify-between gap-2.5 rounded-2xl px-4 py-3 text-left text-xs font-semibold transition sm:text-sm ${
+                    active
+                      ? "bg-[#245FFF] text-white shadow-lg shadow-[#245FFF]/25"
+                      : "border border-white/10 bg-[#101A2D] text-[#B8C7E0] hover:border-[#245FFF]/40 hover:text-white"
+                  }`}
                 >
-                  <div className="lg:col-span-4">
-                    <div className="flex items-start gap-2.5">
-                      <Package className="mt-0.5 h-4 w-4 shrink-0 text-[#4789FF]" />
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold leading-snug text-white">
-                          {product.name}
-                        </p>
-                        <p className="mt-0.5 text-xs text-[#9FB0CC]">{product.slug}</p>
+                  <span className="flex items-center gap-2.5">
+                    <Icon className="h-4 w-4 shrink-0" />
+                    {item.label}
+                  </span>
+                  {item.badge !== undefined && (
+                    <span className="rounded-full bg-[#FF6538] px-2 py-0.5 text-[10px] font-bold text-white">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Main Workspace */}
+          <div className="min-w-0 lg:col-span-9 xl:col-span-10">
+            {/* OVERVIEW */}
+            {section === "overview" && (
+              <div className="space-y-6">
+                <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+                  <div className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4">
+                    <IndianRupee className="h-4 w-4 text-emerald-400" />
+                    <p className="mt-2 text-[11px] uppercase tracking-wider text-[#9FB0CC]">Paid Revenue</p>
+                    <strong className="mt-1 block font-display text-xl">{formatPrice(paidRevenue)}</strong>
+                  </div>
+                  <div className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4">
+                    <ShoppingBag className="h-4 w-4 text-[#FF6538]" />
+                    <p className="mt-2 text-[11px] uppercase tracking-wider text-[#9FB0CC]">Pending Orders</p>
+                    <strong className="mt-1 block font-display text-xl">{pendingOrders}</strong>
+                  </div>
+                  <div className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                    <p className="mt-2 text-[11px] uppercase tracking-wider text-[#9FB0CC]">Delivered</p>
+                    <strong className="mt-1 block font-display text-xl">{deliveredOrders}</strong>
+                  </div>
+                  <div className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4">
+                    <AlertTriangle className="h-4 w-4 text-amber-400" />
+                    <p className="mt-2 text-[11px] uppercase tracking-wider text-[#9FB0CC]">Low / Out Stock</p>
+                    <strong className="mt-1 block font-display text-xl">{criticalOrLowStock}</strong>
+                  </div>
+                  <div className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4">
+                    <MessageSquare className="h-4 w-4 text-[#4789FF]" />
+                    <p className="mt-2 text-[11px] uppercase tracking-wider text-[#9FB0CC]">Pending Reviews</p>
+                    <strong className="mt-1 block font-display text-xl">{pendingReviewsCount}</strong>
+                  </div>
+                  <div className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4">
+                    <Mail className="h-4 w-4 text-violet-400" />
+                    <p className="mt-2 text-[11px] uppercase tracking-wider text-[#9FB0CC]">Subscribers</p>
+                    <strong className="mt-1 block font-display text-xl">{subscribers.length}</strong>
+                  </div>
+                </section>
+
+                <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+                  <div className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-5">
+                    <div className="mb-4 flex items-center justify-between">
+                      <h2 className="font-display text-base font-bold uppercase">Attention Needed</h2>
+                      <TrendingUp className="h-4 w-4 text-[#4789FF]" />
+                    </div>
+                    <div className="space-y-2.5 text-sm">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReviewFilter("pending");
+                          setSection("reviews");
+                        }}
+                        className="flex w-full items-center justify-between rounded-xl bg-white/5 px-4 py-3 text-left transition hover:bg-white/10"
+                      >
+                        <span>Customer reviews awaiting approval</span>
+                        <Badge className="bg-[#FF6538] text-white">{pendingReviewsCount}</Badge>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStockFilter("critical");
+                          setSection("products");
+                        }}
+                        className="flex w-full items-center justify-between rounded-xl bg-white/5 px-4 py-3 text-left transition hover:bg-white/10"
+                      >
+                        <span>Products with low or critical stock (≤5)</span>
+                        <Badge className="bg-amber-500 text-black">{criticalOrLowStock}</Badge>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSection("orders")}
+                        className="flex w-full items-center justify-between rounded-xl bg-white/5 px-4 py-3 text-left transition hover:bg-white/10"
+                      >
+                        <span>Orders awaiting shipping / delivery</span>
+                        <Badge className="bg-[#245FFF] text-white">{pendingOrders}</Badge>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-5">
+                    <h2 className="mb-4 font-display text-base font-bold uppercase">Recent Orders</h2>
+                    {orders.length === 0 ? (
+                      <p className="text-xs text-[#9FB0CC]">No orders yet.</p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {orders.slice(0, 4).map((o) => (
+                          <div
+                            key={o.id}
+                            className="flex items-center justify-between rounded-xl bg-white/5 px-4 py-2.5 text-xs"
+                          >
+                            <div>
+                              <strong className="text-white">{o.order_number}</strong>
+                              <p className="text-[#9FB0CC]">{o.recipient_name}</p>
+                            </div>
+                            <div className="text-right">
+                              <strong className="text-emerald-400">
+                                {formatPrice(o.total_inr ?? o.subtotal_inr)}
+                              </strong>
+                              <p className="capitalize text-[#9FB0CC]">
+                                {o.status} · {o.payment_status}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* PRODUCTS */}
+            {section === "products" && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="relative flex-1 min-w-[220px] max-w-sm">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white/40" />
+                    <Input
+                      value={productSearch}
+                      onChange={(e) => setProductSearch(e.target.value)}
+                      placeholder="Filter products by name or slug..."
+                      className="h-10 border-white/15 bg-[#101A2D] pl-9 text-white"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        ["all", "All"],
+                        ["in-stock", "In Stock (6+)"],
+                        ["low-stock", "Low (3–5)"],
+                        ["critical", "Critical (1–2)"],
+                        ["out-of-stock", "Out (0)"],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <Button
+                        key={key}
+                        type="button"
+                        size="sm"
+                        variant={stockFilter === key ? "default" : "outline"}
+                        className={
+                          stockFilter === key
+                            ? "h-9 rounded-full bg-[#FF6538] text-white"
+                            : "h-9 rounded-full border-white/20 bg-white/5 text-white hover:bg-white/10"
+                        }
+                        onClick={() => setStockFilter(key)}
+                      >
+                        {label}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  {filteredProducts.map((product) => (
+                    <div
+                      key={product.id}
+                      className="grid grid-cols-1 gap-4 rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4 sm:p-5 xl:grid-cols-12 xl:items-center"
+                    >
+                      <div className="xl:col-span-4">
+                        <p className="text-sm font-semibold text-white">{product.name}</p>
+                        <p className="text-xs text-[#9FB0CC]">{product.slug}</p>
+                      </div>
+
+                      <div className="flex items-center gap-2 xl:col-span-3">
+                        <Input
+                          type="number"
+                          aria-label={`Price for ${product.name}`}
+                          value={priceDrafts[product.id] ?? String(product.price_inr)}
+                          onChange={(e) =>
+                            setPriceDrafts((prev) => ({ ...prev, [product.id]: e.target.value }))
+                          }
+                          className="h-10 w-24 border-white/15 bg-[#080D19] text-white"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busyKey === `price-${product.id}`}
+                          variant="outline"
+                          className="h-10 border-white/20 bg-white/5 text-white hover:bg-white/10"
+                          onClick={() => void saveProductPrice(product)}
+                        >
+                          Save ₹
+                        </Button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 xl:col-span-3">
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busyKey === `stock-${product.id}`}
+                          variant="outline"
+                          className="h-10 border-white/20 bg-white/5 px-3 text-white hover:bg-white/10"
+                          onClick={() =>
+                            void setProductStockExact(product, (product.stock_qty ?? 0) - 1, "Quick -1")
+                          }
+                        >
+                          -1
+                        </Button>
+                        <Input
+                          type="number"
+                          aria-label={`Stock for ${product.name}`}
+                          value={stockDrafts[product.id] ?? String(product.stock_qty ?? 0)}
+                          onChange={(e) =>
+                            setStockDrafts((prev) => ({ ...prev, [product.id]: e.target.value }))
+                          }
+                          className="h-10 w-20 border-white/15 bg-[#080D19] text-center text-white"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busyKey === `stock-${product.id}`}
+                          variant="outline"
+                          className="h-10 border-white/20 bg-white/5 px-3 text-white hover:bg-white/10"
+                          onClick={() =>
+                            void setProductStockExact(product, (product.stock_qty ?? 0) + 10, "Quick +10")
+                          }
+                        >
+                          +10
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busyKey === `stock-${product.id}`}
+                          className="h-10 bg-[#245FFF] px-3 text-white hover:bg-[#4789FF]"
+                          onClick={() => {
+                            const raw = stockDrafts[product.id] ?? String(product.stock_qty ?? 0);
+                            void setProductStockExact(product, Number(raw) || 0, "Inline set");
+                          }}
+                        >
+                          Set
+                        </Button>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3 border-t border-white/10 pt-3 xl:col-span-2 xl:justify-end xl:border-0 xl:pt-0">
+                        <div className="flex items-center gap-3">
+                          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-white/80">
+                            <Switch
+                              checked={product.is_active}
+                              onCheckedChange={(v) => void toggleProductFlag(product, "is_active", v)}
+                            />
+                            Live
+                          </label>
+                          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-white/80">
+                            <Switch
+                              checked={product.is_featured}
+                              onCheckedChange={(v) => void toggleProductFlag(product, "is_featured", v)}
+                            />
+                            Star
+                          </label>
+                        </div>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          aria-label={`Remove ${product.name}`}
+                          className="h-9 w-9 text-white/50 hover:bg-red-500/15 hover:text-red-400"
+                          onClick={() => void deleteProduct(product)}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
                       </div>
                     </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 lg:col-span-3">
-                    <Input
-                      type="number"
-                      aria-label={`Price for ${product.name}`}
-                      value={priceDrafts[product.id] ?? String(product.price_inr)}
-                      onChange={(e) =>
-                        setPriceDrafts((prev) => ({ ...prev, [product.id]: e.target.value }))
-                      }
-                      className="h-10 w-24 border-white/15 bg-[#080D19] text-white"
-                    />
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={busyKey === `price-${product.id}`}
-                      variant="outline"
-                      className="h-10 border-white/20 bg-white/5 px-3 text-white hover:bg-white/10"
-                      onClick={() => void saveProductPrice(product)}
-                    >
-                      {busyKey === `price-${product.id}` ? "..." : "Save ₹"}
-                    </Button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5 lg:col-span-3">
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={busyKey === `stock-${product.id}`}
-                      variant="outline"
-                      className="h-10 border-white/20 bg-white/5 px-3 text-white hover:bg-white/10"
-                      onClick={() =>
-                        void setProductStockExact(
-                          product,
-                          (product.stock_qty ?? 0) - 1,
-                          "Quick -1 adjustment",
-                        )
-                      }
-                    >
-                      -1
-                    </Button>
-                    <Input
-                      type="number"
-                      aria-label={`Stock for ${product.name}`}
-                      value={stockDrafts[product.id] ?? String(product.stock_qty ?? 0)}
-                      placeholder="Qty"
-                      onChange={(e) =>
-                        setStockDrafts((prev) => ({ ...prev, [product.id]: e.target.value }))
-                      }
-                      className="h-10 w-20 border-white/15 bg-[#080D19] text-center text-white"
-                    />
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={busyKey === `stock-${product.id}`}
-                      variant="outline"
-                      className="h-10 border-white/20 bg-white/5 px-3 text-white hover:bg-white/10"
-                      onClick={() =>
-                        void setProductStockExact(
-                          product,
-                          (product.stock_qty ?? 0) + 10,
-                          "Quick +10 restock",
-                        )
-                      }
-                    >
-                      +10
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={busyKey === `stock-${product.id}`}
-                      className="h-10 bg-[#245FFF] px-3 text-white hover:bg-[#4789FF]"
-                      onClick={() => void saveProductStock(product)}
-                    >
-                      {busyKey === `stock-${product.id}` ? "..." : "Set"}
-                    </Button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-3 lg:col-span-2 lg:justify-end lg:border-0 lg:pt-0">
-                    <div className="flex items-center gap-3">
-                      <label className="flex cursor-pointer items-center gap-1.5 text-xs text-white/80">
-                        <Switch
-                          checked={product.is_active}
-                          disabled={busyKey === `is_active-${product.id}`}
-                          onCheckedChange={(v) => void toggleProductFlag(product, "is_active", v)}
-                        />
-                        Active
-                      </label>
-                      <label className="flex cursor-pointer items-center gap-1.5 text-xs text-white/80">
-                        <Switch
-                          checked={product.is_featured}
-                          disabled={busyKey === `is_featured-${product.id}`}
-                          onCheckedChange={(v) => void toggleProductFlag(product, "is_featured", v)}
-                        />
-                        Star
-                      </label>
-                    </div>
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      disabled={busyKey === `del-prod-${product.id}`}
-                      aria-label={`Remove ${product.name}`}
-                      className="h-9 w-9 text-white/50 hover:bg-red-500/15 hover:text-red-400"
-                      onClick={() => void deleteProduct(product)}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </TabsContent>
-
-          {/* ORDERS TAB */}
-          <TabsContent value="orders" className="mt-6 space-y-4">
-            {orders.length === 0 ? (
-              <p className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-6 text-sm text-[#9FB0CC]">
-                No orders recorded yet.
-              </p>
-            ) : (
-              orders.map((order) => (
-                <div
-                  key={order.id}
-                  className="flex flex-col gap-4 rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-5 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <strong className="font-display text-white">{order.order_number}</strong>
-                      <Badge variant="outline" className="border-white/20 capitalize text-white/80">
-                        {order.payment_status}
-                      </Badge>
-                    </div>
-                    <p className="mt-1 text-sm text-[#9FB0CC]">
-                      {order.recipient_name} · {order.email} ·{" "}
-                      <span className="font-semibold text-white">
-                        {formatPrice(order.total_inr ?? order.subtotal_inr)}
-                      </span>
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Label htmlFor={`status-${order.id}`} className="text-xs text-[#9FB0CC]">
-                      Status
-                    </Label>
-                    <select
-                      id={`status-${order.id}`}
-                      value={order.status}
-                      disabled={busyKey === `order-${order.id}`}
-                      onChange={(e) => void updateOrderStatus(order.id, e.target.value as OrderStatus)}
-                      className="h-10 rounded-xl border border-[#245FFF]/40 bg-[#080D19] px-3 text-sm capitalize text-white"
-                    >
-                      {ORDER_STATUSES.map((status) => (
-                        <option key={status} value={status}>
-                          {status}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              ))
-            )}
-          </TabsContent>
-
-          {/* BANNERS TAB */}
-          <TabsContent value="banners" className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
-            <form
-              onSubmit={(e) => void createBanner(e)}
-              className="space-y-4 rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-5 sm:p-6 lg:col-span-5"
-            >
-              <h2 className="flex items-center gap-2 font-display text-lg font-bold uppercase text-white">
-                <Sparkles className="h-4 w-4 text-[#FF6538]" /> Add Promotional Slide
-              </h2>
-              <div className="space-y-1.5">
-                <Label htmlFor="bn-badge" className="text-white/80">Badge Text</Label>
-                <Input
-                  id="bn-badge"
-                  value={bannerBadge}
-                  onChange={(e) => setBannerBadge(e.target.value)}
-                  className="h-10 border-white/15 bg-[#080D19] text-white"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="bn-head" className="text-white/80">Headline *</Label>
-                <Input
-                  id="bn-head"
-                  value={bannerHeadline}
-                  onChange={(e) => setBannerHeadline(e.target.value)}
-                  placeholder="FLAT 15% OFF ON 65W & 80W CHARGERS"
-                  className="h-10 border-white/15 bg-[#080D19] text-white"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="bn-sub" className="text-white/80">Subtext</Label>
-                <Input
-                  id="bn-sub"
-                  value={bannerSubtext}
-                  onChange={(e) => setBannerSubtext(e.target.value)}
-                  placeholder="Use Code: BLAZE15"
-                  className="h-10 border-white/15 bg-[#080D19] text-white"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label htmlFor="bn-cta" className="text-white/80">CTA Label</Label>
-                  <Input
-                    id="bn-cta"
-                    value={bannerCtaLabel}
-                    onChange={(e) => setBannerCtaLabel(e.target.value)}
-                    className="h-10 border-white/15 bg-[#080D19] text-white"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="bn-link" className="text-white/80">CTA Route</Label>
-                  <Input
-                    id="bn-link"
-                    value={bannerCtaLink}
-                    onChange={(e) => setBannerCtaLink(e.target.value)}
-                    placeholder="/shop/chargers"
-                    className="h-10 border-white/15 bg-[#080D19] text-white"
-                  />
-                </div>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="bn-grad" className="text-white/80">Gradient Theme</Label>
-                <select
-                  id="bn-grad"
-                  value={bannerGradient}
-                  onChange={(e) => setBannerGradient(e.target.value)}
-                  className="flex h-10 w-full rounded-md border border-white/15 bg-[#080D19] px-3 text-sm text-white"
-                >
-                  {BANNER_GRADIENT_PRESETS.map((preset) => (
-                    <option key={preset.label} value={preset.value}>
-                      {preset.label}
-                    </option>
                   ))}
-                </select>
+                </div>
               </div>
-              <Button
-                type="submit"
-                disabled={busyKey === "create-banner"}
-                className="h-11 w-full rounded-full bg-[#FF6538] text-white hover:bg-[#FF8A54]"
-              >
-                <Plus className="h-4 w-4" />{" "}
-                {busyKey === "create-banner" ? "Adding..." : "Add Banner Slide"}
-              </Button>
-            </form>
-
-            <div className="space-y-3 lg:col-span-7">
-              {banners.map((banner) => (
-                <div
-                  key={banner.id}
-                  className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      {banner.badge_text && (
-                        <Badge className="bg-[#245FFF]/30 text-[#9FC5FF]">
-                          {banner.badge_text}
-                        </Badge>
-                      )}
-                      <strong className="text-sm text-white">{banner.headline}</strong>
-                    </div>
-                    <p className="mt-1 text-xs text-[#9FB0CC]">
-                      {banner.subtext || "No subtext"} · CTA: {banner.cta_label || "None"} (
-                      {banner.cta_link || "/shop"})
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <Switch
-                      checked={banner.is_active}
-                      disabled={busyKey === `banner-${banner.id}`}
-                      onCheckedChange={(v) => void toggleBanner(banner, v)}
-                    />
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      disabled={busyKey === `del-banner-${banner.id}`}
-                      aria-label="Delete banner"
-                      className="text-white/60 hover:bg-red-500/15 hover:text-red-400"
-                      onClick={() => void deleteBanner(banner.id)}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </TabsContent>
-
-          {/* REVIEWS TAB */}
-          <TabsContent value="reviews" className="mt-6 space-y-3">
-            {reviews.length === 0 ? (
-              <p className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-6 text-sm text-[#9FB0CC]">
-                No customer reviews submitted yet.
-              </p>
-            ) : (
-              reviews.map((review) => (
-                <div
-                  key={review.id}
-                  className="flex flex-wrap items-start justify-between gap-4 rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-5"
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center gap-2">
-                      <MessageSquare className="h-4 w-4 text-[#4789FF]" />
-                      <span className="text-amber-400">{"★".repeat(review.rating)}</span>
-                      <strong className="text-sm text-white">{review.title}</strong>
-                    </div>
-                    <p className="text-xs text-[#9FB0CC]">{review.body}</p>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <label className="flex cursor-pointer items-center gap-1.5 text-xs text-white/80">
-                      <Switch
-                        checked={review.is_published}
-                        disabled={busyKey === `rev-${review.id}`}
-                        onCheckedChange={(v) => void toggleReview(review, v)}
-                      />
-                      Published
-                    </label>
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      disabled={busyKey === `del-rev-${review.id}`}
-                      aria-label="Delete review"
-                      className="text-white/60 hover:bg-red-500/15 hover:text-red-400"
-                      onClick={() => void deleteReview(review.id)}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  </div>
-                </div>
-              ))
             )}
-          </TabsContent>
 
-          {/* COUPONS TAB */}
-          <TabsContent value="coupons" className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
-            <form
-              onSubmit={(e) => void createCoupon(e)}
-              className="space-y-4 rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-5 sm:p-6 lg:col-span-5"
-            >
-              <h2 className="flex items-center gap-2 font-display text-lg font-bold uppercase text-white">
-                <Tag className="h-4 w-4 text-[#FF6538]" /> Create Coupon
-              </h2>
-              <div className="space-y-1.5">
-                <Label htmlFor="cpn-code" className="text-white/80">Code</Label>
-                <Input
-                  id="cpn-code"
-                  value={couponCode}
-                  onChange={(e) => setCouponCode(e.target.value)}
-                  placeholder="AMBLAZE10"
-                  className="h-10 border-white/15 bg-[#080D19] text-white"
-                />
+            {/* ORDERS */}
+            {section === "orders" && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <Input
+                    value={orderSearch}
+                    onChange={(e) => setOrderSearch(e.target.value)}
+                    placeholder="Search order number, name, or email..."
+                    className="h-10 max-w-sm border-white/15 bg-[#101A2D] text-white"
+                  />
+                  <div className="flex flex-wrap gap-1.5">
+                    {(["all", ...ORDER_STATUSES] as const).map((st) => (
+                      <Button
+                        key={st}
+                        type="button"
+                        size="sm"
+                        variant={orderStatusFilter === st ? "default" : "outline"}
+                        className={
+                          orderStatusFilter === st
+                            ? "h-9 rounded-full bg-[#FF6538] capitalize text-white"
+                            : "h-9 rounded-full border-white/20 bg-white/5 capitalize text-white"
+                        }
+                        onClick={() => setOrderStatusFilter(st)}
+                      >
+                        {st}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+
+                {filteredOrders.length === 0 ? (
+                  <p className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-6 text-sm text-[#9FB0CC]">
+                    No orders match your filter.
+                  </p>
+                ) : (
+                  filteredOrders.map((order) => (
+                    <div
+                      key={order.id}
+                      className="space-y-3 rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <strong className="font-display text-white">{order.order_number}</strong>
+                            <Badge
+                              className={
+                                order.payment_status === "paid"
+                                  ? "bg-emerald-500/20 text-emerald-300"
+                                  : "bg-amber-500/20 text-amber-300"
+                              }
+                            >
+                              {order.payment_status.toUpperCase()}
+                            </Badge>
+                            {order.coupon_code && (
+                              <Badge variant="outline" className="border-white/20 text-white/80">
+                                Coupon: {order.coupon_code}
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="mt-1 text-xs text-[#9FB0CC]">
+                            {order.recipient_name} · {order.email} · {order.phone} ·{" "}
+                            {new Date(order.placed_at).toLocaleString("en-IN", {
+                              day: "numeric",
+                              month: "short",
+                              year: "numeric",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <strong className="font-display text-base text-white">
+                            {formatPrice(order.total_inr ?? order.subtotal_inr)}
+                          </strong>
+                          <select
+                            aria-label={`Status for ${order.order_number}`}
+                            value={order.status}
+                            disabled={busyKey === `order-${order.id}`}
+                            onChange={(e) =>
+                              void updateOrderStatus(order.id, e.target.value as OrderStatus)
+                            }
+                            className="h-9 rounded-xl border border-[#245FFF]/40 bg-[#080D19] px-3 text-xs capitalize text-white"
+                          >
+                            {ORDER_STATUSES.map((s) => (
+                              <option key={s} value={s}>
+                                {s}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                      <div className="rounded-xl bg-[#080D19]/70 px-3.5 py-2.5 text-xs text-[#B8C7E0]">
+                        {order.order_items.map((item) => (
+                          <div key={item.id} className="flex justify-between py-0.5">
+                            <span>
+                              {item.product_name} × {item.quantity}
+                            </span>
+                            <span>{formatPrice(item.unit_price_inr * item.quantity)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))
+                )}
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label htmlFor="cpn-kind" className="text-white/80">Type</Label>
+            )}
+
+            {/* REVIEWS MODERATION */}
+            {section === "reviews" && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  {(
+                    [
+                      ["all", `All (${reviews.length})`],
+                      ["pending", `Pending Approval (${pendingReviewsCount})`],
+                      ["published", `Published (${reviews.length - pendingReviewsCount})`],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <Button
+                      key={key}
+                      type="button"
+                      size="sm"
+                      variant={reviewFilter === key ? "default" : "outline"}
+                      className={
+                        reviewFilter === key
+                          ? "h-9 rounded-full bg-[#FF6538] text-white"
+                          : "h-9 rounded-full border-white/20 bg-white/5 text-white"
+                      }
+                      onClick={() => setReviewFilter(key)}
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                </div>
+
+                {filteredReviews.length === 0 ? (
+                  <p className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-6 text-sm text-[#9FB0CC]">
+                    No reviews in this view.
+                  </p>
+                ) : (
+                  filteredReviews.map((review) => (
+                    <div
+                      key={review.id}
+                      className="flex flex-col gap-4 rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-5 sm:flex-row sm:items-start sm:justify-between"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge className="bg-[#245FFF]/25 text-[#9FC5FF]">
+                            {review.products?.name ?? "Product"}
+                          </Badge>
+                          <Badge
+                            className={
+                              review.is_published
+                                ? "bg-emerald-500/20 text-emerald-300"
+                                : "bg-amber-500/20 text-amber-300"
+                            }
+                          >
+                            {review.is_published ? "Published" : "Hidden (Pending Approval)"}
+                          </Badge>
+                          <time className="text-xs text-[#9FB0CC]">
+                            {new Date(review.created_at).toLocaleDateString("en-IN", {
+                              day: "numeric",
+                              month: "short",
+                              year: "numeric",
+                            })}
+                          </time>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-amber-400">{"★".repeat(review.rating)}</span>
+                          <strong className="text-sm text-white">{review.title}</strong>
+                        </div>
+                        <p className="text-xs leading-relaxed text-[#B8C7E0]">{review.body}</p>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busyKey === `rev-${review.id}`}
+                          className={
+                            review.is_published
+                              ? "h-9 rounded-full border border-white/20 bg-white/5 text-white hover:bg-white/10"
+                              : "h-9 rounded-full bg-emerald-600 text-white hover:bg-emerald-500"
+                          }
+                          onClick={() => void toggleReview(review, !review.is_published)}
+                        >
+                          {review.is_published ? (
+                            <>
+                              <EyeOff className="h-3.5 w-3.5" /> Hide
+                            </>
+                          ) : (
+                            <>
+                              <Eye className="h-3.5 w-3.5" /> Publish
+                            </>
+                          )}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          disabled={busyKey === `del-rev-${review.id}`}
+                          aria-label="Delete review"
+                          className="h-9 w-9 text-white/50 hover:bg-red-500/15 hover:text-red-400"
+                          onClick={() => void deleteReview(review)}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {/* BANNERS & CAMPAIGN */}
+            {section === "banners" && (
+              <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+                <form
+                  onSubmit={(e) => void createBanner(e)}
+                  className="space-y-4 rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-5 xl:col-span-5"
+                >
+                  <h2 className="flex items-center gap-2 font-display text-base font-bold uppercase">
+                    <Sparkles className="h-4 w-4 text-[#FF6538]" /> Add Top Banner Slide
+                  </h2>
+                  <Input
+                    value={bannerBadge}
+                    onChange={(e) => setBannerBadge(e.target.value)}
+                    placeholder="Badge (e.g. ⚡ FLASH DEAL)"
+                    className="border-white/15 bg-[#080D19] text-white"
+                  />
+                  <Input
+                    value={bannerHeadline}
+                    onChange={(e) => setBannerHeadline(e.target.value)}
+                    placeholder="Headline *"
+                    className="border-white/15 bg-[#080D19] text-white"
+                  />
+                  <Input
+                    value={bannerSubtext}
+                    onChange={(e) => setBannerSubtext(e.target.value)}
+                    placeholder="Subtext (e.g. Code: AMBLAZE10)"
+                    className="border-white/15 bg-[#080D19] text-white"
+                  />
+                  <div className="grid grid-cols-2 gap-3">
+                    <Input
+                      value={bannerCtaLabel}
+                      onChange={(e) => setBannerCtaLabel(e.target.value)}
+                      placeholder="CTA Label"
+                      className="border-white/15 bg-[#080D19] text-white"
+                    />
+                    <Input
+                      value={bannerCtaLink}
+                      onChange={(e) => setBannerCtaLink(e.target.value)}
+                      placeholder="/shop/chargers"
+                      className="border-white/15 bg-[#080D19] text-white"
+                    />
+                  </div>
                   <select
-                    id="cpn-kind"
-                    value={couponKind}
-                    onChange={(e) => setCouponKind(e.target.value as DiscountType)}
+                    value={bannerGradient}
+                    onChange={(e) => setBannerGradient(e.target.value)}
                     className="flex h-10 w-full rounded-md border border-white/15 bg-[#080D19] px-3 text-sm text-white"
                   >
-                    <option value="percentage">Percentage (%)</option>
-                    <option value="fixed">Flat (₹)</option>
+                    {BANNER_GRADIENT_PRESETS.map((preset) => (
+                      <option key={preset.label} value={preset.value}>
+                        {preset.label}
+                      </option>
+                    ))}
                   </select>
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="cpn-val" className="text-white/80">Discount Value</Label>
-                  <Input
-                    id="cpn-val"
-                    type="number"
-                    value={couponValue}
-                    onChange={(e) => setCouponValue(e.target.value)}
-                    className="h-10 border-white/15 bg-[#080D19] text-white"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label htmlFor="cpn-min" className="text-white/80">Min Order (₹)</Label>
-                  <Input
-                    id="cpn-min"
-                    type="number"
-                    value={couponMinOrder}
-                    onChange={(e) => setCouponMinOrder(e.target.value)}
-                    className="h-10 border-white/15 bg-[#080D19] text-white"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="cpn-exp" className="text-white/80">Expiry Date</Label>
-                  <Input
-                    id="cpn-exp"
-                    type="date"
-                    value={couponExpiry}
-                    onChange={(e) => setCouponExpiry(e.target.value)}
-                    className="h-10 border-white/15 bg-[#080D19] text-white"
-                  />
-                </div>
-              </div>
-              <Button
-                type="submit"
-                disabled={busyKey === "create-coupon"}
-                className="h-11 w-full rounded-full bg-[#245FFF] text-white hover:bg-[#4789FF]"
-              >
-                {busyKey === "create-coupon" ? "Creating..." : "Create Coupon"}
-              </Button>
-            </form>
+                  <Button
+                    type="submit"
+                    disabled={busyKey === "create-banner"}
+                    className="h-10 w-full rounded-full bg-[#FF6538] text-white hover:bg-[#FF8A54]"
+                  >
+                    <Plus className="h-4 w-4" /> Add Banner Slide
+                  </Button>
+                </form>
 
-            <div className="space-y-3 lg:col-span-7">
-              {coupons.map((coupon) => (
-                <div
-                  key={coupon.id}
-                  className="flex items-center justify-between rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4"
+                <div className="space-y-4 xl:col-span-7">
+                  {banners.map((banner) => (
+                    <div
+                      key={banner.id}
+                      className="flex items-center justify-between gap-4 rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4"
+                    >
+                      <div className="min-w-0">
+                        <strong className="block truncate text-sm text-white">{banner.headline}</strong>
+                        <p className="text-xs text-[#9FB0CC]">
+                          {banner.badge_text} · {banner.subtext}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Switch
+                          checked={banner.is_active}
+                          onCheckedChange={(v) => void toggleBanner(banner, v)}
+                        />
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          onClick={() => void deleteBanner(banner.id)}
+                          className="text-white/50 hover:text-red-400"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+
+                  <form
+                    onSubmit={(e) => void saveCampaignCopy(e)}
+                    className="space-y-3 rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-5"
+                  >
+                    <h3 className="font-display text-sm font-bold uppercase">Homepage Campaign Section</h3>
+                    <Input
+                      value={campaignHeadline}
+                      onChange={(e) => setCampaignHeadline(e.target.value)}
+                      placeholder={settingText(
+                        settings.find((s) => s.setting_key === "campaign")?.value,
+                        "headline",
+                        "YOUR DAY DOESN'T WAIT.",
+                      )}
+                      className="border-white/15 bg-[#080D19] text-white"
+                    />
+                    <Input
+                      value={campaignSubhead}
+                      onChange={(e) => setCampaignSubhead(e.target.value)}
+                      placeholder={settingText(
+                        settings.find((s) => s.setting_key === "campaign")?.value,
+                        "subhead",
+                        "WHY SHOULD YOUR CHARGER?",
+                      )}
+                      className="border-white/15 bg-[#080D19] text-white"
+                    />
+                    <Button type="submit" size="sm" className="rounded-full bg-[#245FFF] px-5 text-white">
+                      Save Campaign Copy
+                    </Button>
+                  </form>
+                </div>
+              </div>
+            )}
+
+            {/* COUPONS */}
+            {section === "coupons" && (
+              <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+                <form
+                  onSubmit={(e) => void createCoupon(e)}
+                  className="space-y-4 rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-5 xl:col-span-5"
                 >
-                  <div>
-                    <strong className="text-white">{coupon.code}</strong>
-                    <p className="text-xs text-[#9FB0CC]">
-                      {coupon.discount_kind === "percentage"
-                        ? `${coupon.discount_value}% off`
-                        : `${formatPrice(coupon.discount_value)} off`}{" "}
-                      · Min {formatPrice(coupon.minimum_order_inr)} · Used {coupon.uses_count} times
-                    </p>
-                  </div>
-                  <Switch
-                    checked={coupon.is_active}
-                    disabled={busyKey === `coupon-${coupon.id}`}
-                    onCheckedChange={(v) => void toggleCoupon(coupon, v)}
+                  <h2 className="flex items-center gap-2 font-display text-base font-bold uppercase">
+                    <Tag className="h-4 w-4 text-[#FF6538]" /> Create Coupon
+                  </h2>
+                  <Input
+                    value={couponCode}
+                    onChange={(e) => setCouponCode(e.target.value)}
+                    placeholder="Code (e.g. AMBLAZE15)"
+                    className="border-white/15 bg-[#080D19] text-white"
                   />
-                </div>
-              ))}
-            </div>
-          </TabsContent>
+                  <div className="grid grid-cols-2 gap-3">
+                    <select
+                      value={couponKind}
+                      onChange={(e) => setCouponKind(e.target.value as DiscountType)}
+                      className="flex h-10 w-full rounded-md border border-white/15 bg-[#080D19] px-3 text-sm text-white"
+                    >
+                      <option value="percentage">Percentage (%)</option>
+                      <option value="fixed">Flat (₹)</option>
+                    </select>
+                    <Input
+                      type="number"
+                      value={couponValue}
+                      onChange={(e) => setCouponValue(e.target.value)}
+                      placeholder="Value"
+                      className="border-white/15 bg-[#080D19] text-white"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <Input
+                      type="number"
+                      value={couponMinOrder}
+                      onChange={(e) => setCouponMinOrder(e.target.value)}
+                      placeholder="Min order ₹"
+                      className="border-white/15 bg-[#080D19] text-white"
+                    />
+                    <Input
+                      type="date"
+                      value={couponExpiry}
+                      onChange={(e) => setCouponExpiry(e.target.value)}
+                      className="border-white/15 bg-[#080D19] text-white"
+                    />
+                  </div>
+                  <Button
+                    type="submit"
+                    disabled={busyKey === "create-coupon"}
+                    className="h-10 w-full rounded-full bg-[#245FFF] text-white hover:bg-[#4789FF]"
+                  >
+                    Create Coupon
+                  </Button>
+                </form>
 
-          {/* MARKETING TAB */}
-          <TabsContent value="marketing" className="mt-6">
-            <form
-              onSubmit={(e) => void saveCampaignCopy(e)}
-              className="max-w-xl space-y-4 rounded-2xl border border-[#245FFF]/30 bg-[#101A2D] p-5 sm:p-6"
-            >
-              <h2 className="flex items-center gap-2 font-display text-lg font-bold uppercase text-white">
-                <Megaphone className="h-4 w-4 text-[#4789FF]" /> Homepage Campaign Copy
-              </h2>
-              <div className="space-y-1.5">
-                <Label htmlFor="mkt-head" className="text-white/80">Campaign Headline</Label>
-                <Input
-                  id="mkt-head"
-                  value={campaignHeadline}
-                  onChange={(e) => setCampaignHeadline(e.target.value)}
-                  placeholder={settingText(
-                    settings.find((s) => s.setting_key === "campaign")?.value,
-                    "headline",
-                    "YOUR DAY DOESN'T WAIT.",
-                  )}
-                  className="h-10 border-white/15 bg-[#080D19] text-white"
-                />
+                <div className="space-y-3 xl:col-span-7">
+                  {coupons.map((coupon) => (
+                    <div
+                      key={coupon.id}
+                      className="flex items-center justify-between gap-4 rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-4"
+                    >
+                      <div>
+                        <strong className="font-mono text-sm text-white">{coupon.code}</strong>
+                        <p className="text-xs text-[#9FB0CC]">
+                          {coupon.discount_kind === "percentage"
+                            ? `${coupon.discount_value}% off`
+                            : `${formatPrice(coupon.discount_value)} off`}{" "}
+                          · Min {formatPrice(coupon.minimum_order_inr)} · Used {coupon.uses_count}×
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Switch
+                          checked={coupon.is_active}
+                          onCheckedChange={(v) => void toggleCoupon(coupon, v)}
+                        />
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          onClick={() => void deleteCoupon(coupon.id)}
+                          className="text-white/50 hover:text-red-400"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="mkt-sub" className="text-white/80">Campaign Subhead</Label>
-                <Input
-                  id="mkt-sub"
-                  value={campaignSubhead}
-                  onChange={(e) => setCampaignSubhead(e.target.value)}
-                  placeholder={settingText(
-                    settings.find((s) => s.setting_key === "campaign")?.value,
-                    "subhead",
-                    "WHY SHOULD YOUR CHARGER?",
+            )}
+
+            {/* AUDIT & LEADS */}
+            {section === "activity" && (
+              <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+                <div className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-5">
+                  <h2 className="mb-4 font-display text-base font-bold uppercase">
+                    Inventory Movements Log
+                  </h2>
+                  {movements.length === 0 ? (
+                    <p className="text-xs text-[#9FB0CC]">No stock movements logged yet.</p>
+                  ) : (
+                    <div className="space-y-2 text-xs">
+                      {movements.map((m) => (
+                        <div
+                          key={m.id}
+                          className="flex items-center justify-between rounded-xl bg-white/5 px-3 py-2"
+                        >
+                          <span className="text-[#B8C7E0]">{m.reason}</span>
+                          <strong
+                            className={m.quantity_delta >= 0 ? "text-emerald-400" : "text-red-400"}
+                          >
+                            {m.quantity_delta >= 0 ? `+${m.quantity_delta}` : m.quantity_delta}
+                          </strong>
+                        </div>
+                      ))}
+                    </div>
                   )}
-                  className="h-10 border-white/15 bg-[#080D19] text-white"
-                />
+                </div>
+
+                <div className="rounded-2xl border border-[#245FFF]/25 bg-[#101A2D] p-5">
+                  <h2 className="mb-4 font-display text-base font-bold uppercase">
+                    Newsletter Subscribers ({subscribers.length})
+                  </h2>
+                  {subscribers.length === 0 ? (
+                    <p className="text-xs text-[#9FB0CC]">No subscribers yet.</p>
+                  ) : (
+                    <div className="space-y-2 text-xs">
+                      {subscribers.map((s) => (
+                        <div
+                          key={s.id}
+                          className="flex items-center justify-between rounded-xl bg-white/5 px-3 py-2"
+                        >
+                          <span className="text-white">{s.email}</span>
+                          <span className="text-[#9FB0CC]">
+                            {new Date(s.subscribed_at).toLocaleDateString("en-IN", {
+                              day: "numeric",
+                              month: "short",
+                              year: "numeric",
+                            })}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
-              <Button
-                type="submit"
-                disabled={busyKey === "campaign"}
-                className="h-11 rounded-full bg-[#FF6538] px-7 text-white hover:bg-[#FF8A54]"
-              >
-                {busyKey === "campaign" ? "Saving..." : "Save Campaign Copy"}
-              </Button>
-            </form>
-          </TabsContent>
-        </Tabs>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* ADD PRODUCT MODAL */}
@@ -1677,116 +1849,82 @@ function UnlockedAdminDashboard({
               Add New Product
             </DialogTitle>
             <DialogDescription className="text-xs text-[#9FB0CC]">
-              Publish a new charger or cable directly to your AMBLAZE catalog.
+              Publish a new charger or cable directly to your AMBLAZE store.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={(e) => void createProduct(e)} className="space-y-3.5">
-            <div className="space-y-1">
-              <Label htmlFor="np-name" className="text-white/80">Product Name *</Label>
+            <Input
+              value={newName}
+              onChange={(e) => {
+                setNewName(e.target.value);
+                if (!newSlug) setNewSlug(slugify(e.target.value));
+              }}
+              placeholder="Product Name *"
+              className="border-white/15 bg-[#080D19] text-white"
+            />
+            <div className="grid grid-cols-2 gap-3">
               <Input
-                id="np-name"
-                value={newName}
-                onChange={(e) => {
-                  setNewName(e.target.value);
-                  if (!newSlug) setNewSlug(slugify(e.target.value));
-                }}
-                placeholder="Amblaze 45W PD Wall Charger"
+                value={newSlug}
+                onChange={(e) => setNewSlug(slugify(e.target.value))}
+                placeholder="slug *"
                 className="border-white/15 bg-[#080D19] text-white"
               />
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1">
-                <Label htmlFor="np-slug" className="text-white/80">Slug *</Label>
-                <Input
-                  id="np-slug"
-                  value={newSlug}
-                  onChange={(e) => setNewSlug(slugify(e.target.value))}
-                  placeholder="charger-45w-pd"
-                  className="border-white/15 bg-[#080D19] text-white"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="np-cat" className="text-white/80">Category *</Label>
-                <select
-                  id="np-cat"
-                  value={newCategoryId || categories[0]?.id || ""}
-                  onChange={(e) => setNewCategoryId(e.target.value)}
-                  className="flex h-9 w-full rounded-md border border-white/15 bg-[#080D19] px-3 text-sm text-white"
-                >
-                  {categories.map((cat) => (
-                    <option key={cat.id} value={cat.id}>
-                      {cat.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <select
+                value={newCategoryId || categories[0]?.id || ""}
+                onChange={(e) => setNewCategoryId(e.target.value)}
+                className="flex h-9 w-full rounded-md border border-white/15 bg-[#080D19] px-3 text-sm text-white"
+              >
+                {categories.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.name}
+                  </option>
+                ))}
+              </select>
             </div>
             <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <Label htmlFor="np-price" className="text-white/80">Price (₹) *</Label>
-                <Input
-                  id="np-price"
-                  type="number"
-                  value={newPrice}
-                  onChange={(e) => setNewPrice(e.target.value)}
-                  className="border-white/15 bg-[#080D19] text-white"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="np-stock" className="text-white/80">Initial Stock *</Label>
-                <Input
-                  id="np-stock"
-                  type="number"
-                  value={newStock}
-                  onChange={(e) => setNewStock(e.target.value)}
-                  className="border-white/15 bg-[#080D19] text-white"
-                />
-              </div>
+              <Input
+                type="number"
+                value={newPrice}
+                onChange={(e) => setNewPrice(e.target.value)}
+                placeholder="Price ₹ *"
+                className="border-white/15 bg-[#080D19] text-white"
+              />
+              <Input
+                type="number"
+                value={newStock}
+                onChange={(e) => setNewStock(e.target.value)}
+                placeholder="Stock Qty *"
+                className="border-white/15 bg-[#080D19] text-white"
+              />
             </div>
             <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <Label htmlFor="np-watt" className="text-white/80">Wattage (W)</Label>
-                <Input
-                  id="np-watt"
-                  type="number"
-                  value={newWattage}
-                  onChange={(e) => setNewWattage(e.target.value)}
-                  placeholder="45"
-                  className="border-white/15 bg-[#080D19] text-white"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="np-conn" className="text-white/80">Connector</Label>
-                <Input
-                  id="np-conn"
-                  value={newConnector}
-                  onChange={(e) => setNewConnector(e.target.value)}
-                  placeholder="Type-C PD"
-                  className="border-white/15 bg-[#080D19] text-white"
-                />
-              </div>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="np-img" className="text-white/80">Primary Image URL (Optional)</Label>
               <Input
-                id="np-img"
-                value={newImageUrl}
-                onChange={(e) => setNewImageUrl(e.target.value)}
-                placeholder="/products/charger-45w/view-01.jpg"
+                type="number"
+                value={newWattage}
+                onChange={(e) => setNewWattage(e.target.value)}
+                placeholder="Wattage (W)"
+                className="border-white/15 bg-[#080D19] text-white"
+              />
+              <Input
+                value={newConnector}
+                onChange={(e) => setNewConnector(e.target.value)}
+                placeholder="Connector (e.g. Type-C PD)"
                 className="border-white/15 bg-[#080D19] text-white"
               />
             </div>
-            <div className="space-y-1">
-              <Label htmlFor="np-desc" className="text-white/80">Description</Label>
-              <Textarea
-                id="np-desc"
-                value={newDescription}
-                onChange={(e) => setNewDescription(e.target.value)}
-                rows={2}
-                placeholder="Key product highlights..."
-                className="border-white/15 bg-[#080D19] text-white"
-              />
-            </div>
+            <Input
+              value={newImageUrl}
+              onChange={(e) => setNewImageUrl(e.target.value)}
+              placeholder="Primary Image URL (optional)"
+              className="border-white/15 bg-[#080D19] text-white"
+            />
+            <Textarea
+              value={newDescription}
+              onChange={(e) => setNewDescription(e.target.value)}
+              rows={2}
+              placeholder="Description..."
+              className="border-white/15 bg-[#080D19] text-white"
+            />
             <Button
               type="submit"
               disabled={busyKey === "create-product"}
