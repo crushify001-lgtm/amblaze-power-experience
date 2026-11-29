@@ -68,6 +68,30 @@ export type Database = {
         }
         Relationships: []
       }
+      admin_security_locks: {
+        Row: {
+          email: string
+          failed_attempts: number
+          is_locked: boolean
+          locked_at: string | null
+          updated_at: string
+        }
+        Insert: {
+          email: string
+          failed_attempts?: number
+          is_locked?: boolean
+          locked_at?: string | null
+          updated_at?: string
+        }
+        Update: {
+          email?: string
+          failed_attempts?: number
+          is_locked?: boolean
+          locked_at?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
       bundle_items: {
         Row: {
           bundle_id: string
@@ -712,12 +736,26 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      check_admin_lockout: {
+        Args: { _email: string }
+        Returns: {
+          failed_attempts: number
+          is_locked: boolean
+        }[]
+      }
       has_role: {
         Args: {
           _role: Database["public"]["Enums"]["app_role"]
           _user_id: string
         }
         Returns: boolean
+      }
+      record_admin_login_attempt: {
+        Args: { _email: string; _success: boolean }
+        Returns: {
+          failed_attempts: number
+          is_locked: boolean
+        }[]
       }
       set_product_stock: {
         Args: { _product_id: string; _quantity: number; _reason: string }
