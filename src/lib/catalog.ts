@@ -8,6 +8,30 @@ export type CatalogProduct = Tables<"products"> & {
 
 export type CatalogSettings = Record<string, Json>;
 
+export interface StockDisplay {
+  label: string;
+  tone: "in" | "low" | "critical" | "out" | "pending";
+}
+
+export function getStockDisplay(stockQty: number | null): StockDisplay {
+  if (stockQty === null) {
+    return { label: "Availability to be confirmed", tone: "pending" };
+  }
+  if (stockQty <= 0) {
+    return { label: "Out of stock", tone: "out" };
+  }
+  if (stockQty === 1) {
+    return { label: "Only 1 left in stock", tone: "critical" };
+  }
+  if (stockQty === 2) {
+    return { label: "Only 2 left in stock", tone: "critical" };
+  }
+  if (stockQty <= 5) {
+    return { label: "Low stock", tone: "low" };
+  }
+  return { label: "In stock", tone: "in" };
+}
+
 type ProductManifestMap = Record<string, string[]>;
 
 const VERIFIED_STUDIO_GALLERY: ProductManifestMap = {
@@ -165,13 +189,13 @@ async function fetchPublicSettings(): Promise<CatalogSettings> {
 export const productsQueryOptions = queryOptions({
   queryKey: ["catalog", "products"],
   queryFn: fetchProducts,
-  staleTime: 60_000,
+  staleTime: 0,
 });
 
 export const publicSettingsQueryOptions = queryOptions({
   queryKey: ["catalog", "public-settings"],
   queryFn: fetchPublicSettings,
-  staleTime: 60_000,
+  staleTime: 0,
 });
 
 export function getSettingObject(value: Json | undefined): Record<string, Json | undefined> {
