@@ -613,6 +613,48 @@ export type Database = {
           },
         ]
       }
+      promotional_banners: {
+        Row: {
+          badge_text: string | null
+          bg_gradient: string
+          created_at: string
+          cta_label: string | null
+          cta_link: string | null
+          headline: string
+          id: string
+          is_active: boolean
+          sort_order: number
+          subtext: string | null
+          updated_at: string
+        }
+        Insert: {
+          badge_text?: string | null
+          bg_gradient?: string
+          created_at?: string
+          cta_label?: string | null
+          cta_link?: string | null
+          headline: string
+          id?: string
+          is_active?: boolean
+          sort_order?: number
+          subtext?: string | null
+          updated_at?: string
+        }
+        Update: {
+          badge_text?: string | null
+          bg_gradient?: string
+          created_at?: string
+          cta_label?: string | null
+          cta_link?: string | null
+          headline?: string
+          id?: string
+          is_active?: boolean
+          sort_order?: number
+          subtext?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
       reviews: {
         Row: {
           body: string
@@ -758,7 +800,7 @@ export type Database = {
         }[]
       }
       set_product_stock: {
-        Args: { _product_id: string; _quantity: number; _reason: string }
+        Args: { _product_id: string; _quantity: number; _reason?: string }
         Returns: number
       }
     }
