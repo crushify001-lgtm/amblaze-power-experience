@@ -56,10 +56,12 @@ function TrackOrderPage() {
   }
 
   return (
-    <main className="mx-auto w-full max-w-[820px] px-5 py-12 md:py-16">
-      <div className="mb-8 border-b border-border pb-6">
+    <main className="mx-auto w-full max-w-[820px] px-4 py-10 sm:px-6 md:py-16">
+      <div className="mb-6 border-b border-border pb-5 sm:mb-8 sm:pb-6">
         <p className="eyebrow">AMBLAZE / ORDER LOOKUP</p>
-        <h1 className="text-3xl font-bold text-[#080D19] md:text-4xl">Track Your Order</h1>
+        <h1 className="text-2xl font-bold text-[#080D19] sm:text-3xl md:text-4xl">
+          Track Your Order
+        </h1>
         <p className="mt-2 text-sm text-muted-foreground">
           Enter your AMBLAZE order number and checkout email to view current status.
         </p>
@@ -67,12 +69,13 @@ function TrackOrderPage() {
 
       <form
         onSubmit={(event) => void handleLookup(event)}
-        className="grid grid-cols-1 gap-4 rounded-2xl border border-border bg-white p-6 sm:grid-cols-2"
+        className="grid grid-cols-1 gap-4 rounded-2xl border border-border bg-white p-5 sm:grid-cols-2 sm:p-6"
       >
         <div className="space-y-1.5">
           <Label htmlFor="track-order-id">Order Number</Label>
           <Input
             id="track-order-id"
+            className="h-11"
             value={orderNumber}
             onChange={(e) => setOrderNumber(e.target.value)}
             placeholder="e.g. AMB-1001"
@@ -83,6 +86,7 @@ function TrackOrderPage() {
           <Input
             id="track-email"
             type="email"
+            className="h-11"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="you@example.com"
@@ -92,7 +96,7 @@ function TrackOrderPage() {
           <Button
             type="submit"
             disabled={searching}
-            className="rounded-full bg-[#080D19] px-7 text-white hover:bg-[#101A2D]"
+            className="h-11 w-full rounded-full bg-[#080D19] px-7 text-white hover:bg-[#101A2D] sm:w-auto"
           >
             <Search className="h-4 w-4" /> {searching ? "Searching..." : "Track Order"}
           </Button>
@@ -100,7 +104,7 @@ function TrackOrderPage() {
       </form>
 
       {notFound && (
-        <div className="mt-6 rounded-2xl border border-border bg-white p-8 text-center">
+        <div className="mt-6 rounded-2xl border border-border bg-white p-7 text-center sm:p-8">
           <PackageSearch className="mx-auto mb-3 h-8 w-8 text-muted-foreground" />
           <h2 className="font-semibold text-[#080D19]">No matching order found</h2>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -110,13 +114,13 @@ function TrackOrderPage() {
       )}
 
       {result && (
-        <section className="mt-6 space-y-4 rounded-2xl border border-border bg-white p-6">
+        <section className="mt-6 space-y-4 rounded-2xl border border-border bg-white p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-4">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 Order Reference
               </p>
-              <h2 className="text-xl font-bold text-[#080D19]">{result.order_number}</h2>
+              <h2 className="text-lg font-bold text-[#080D19] sm:text-xl">{result.order_number}</h2>
               <p className="text-xs text-muted-foreground">
                 Placed{" "}
                 {new Date(result.placed_at).toLocaleDateString("en-IN", {
@@ -126,7 +130,7 @@ function TrackOrderPage() {
                 })}
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Badge variant="secondary" className="capitalize">
                 {result.status}
               </Badge>
@@ -138,11 +142,11 @@ function TrackOrderPage() {
 
           <div className="divide-y divide-border text-sm">
             {result.order_items.map((item) => (
-              <div key={item.id} className="flex justify-between py-2.5">
-                <span>
+              <div key={item.id} className="flex items-start justify-between gap-3 py-2.5">
+                <span className="min-w-0">
                   {item.product_name} × {item.quantity}
                 </span>
-                <strong>{formatPrice(item.unit_price_inr * item.quantity)}</strong>
+                <strong className="shrink-0">{formatPrice(item.unit_price_inr * item.quantity)}</strong>
               </div>
             ))}
           </div>
