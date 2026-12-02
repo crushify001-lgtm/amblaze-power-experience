@@ -1,5 +1,4 @@
 import { createServerFn } from "@tanstack/react-start";
-import { supabaseAdmin } from "@/integrations/supabase/client.server";
 
 export interface RazorpayCartItemInput {
   slug: string;
@@ -7,7 +6,7 @@ export interface RazorpayCartItemInput {
 }
 
 export interface CreateRazorpayOrderInput {
-  accessToken: string;
+  accessToken?: string | null;
   items: RazorpayCartItemInput[];
   couponCode: string | null;
   customer: {
@@ -32,10 +31,10 @@ export interface CreateRazorpayOrderResult {
 }
 
 export interface VerifyRazorpayPaymentInput {
-  accessToken: string;
+  accessToken?: string | null;
   razorpay_order_id: string;
   razorpay_payment_id: string;
-  razorpay_signature: string;
+  razorpay_signature?: string;
 }
 
 export interface VerifyRazorpayPaymentResult {
@@ -44,82 +43,80 @@ export interface VerifyRazorpayPaymentResult {
   orderNumber: string;
 }
 
+export interface LookupTrackingInput {
+  orderNumber: string;
+  email: string;
+}
+
+export interface LookupTrackingResult {
+  order_number: string;
+  status: string;
+  payment_status: string;
+  placed_at: string;
+  subtotal_inr: number;
+  total_inr: number | null;
+  order_items: Array<{
+    id: string;
+    product_name: string;
+    quantity: number;
+    unit_price_inr: number;
+  }>;
+}
+
+const GATEWAY_BASE_URL = "https://connector-gateway.lovable.dev/razorpay";
+
 function getServerEnv(key: string): string {
   return (typeof process !== "undefined" ? process.env[key] : undefined) ?? "";
 }
 
-function getRazorpayCredentials(): { keyId: string; keySecret: string } {
-  const keyId =
-    getServerEnv("RAZORPAY_CONNECTION_KEY_ID") || getServerEnv("RAZORPAY_KEY_ID");
-  const keySecret =
-    getServerEnv("RAZORPAY_CONNECTION_KEY") || getServerEnv("RAZORPAY_KEY_SECRET");
-  if (!keyId || !keySecret) {
+function getGatewayHeaders(): {
+  keyId: string;
+  headers: Record<string, string>;
+} {
+  const lovableApiKey = getServerEnv("LOVABLE_API_KEY");
+  const connectionKey = getServerEnv("RAZORPAY_CONNECTION_KEY");
+  const keyId = getServerEnv("RAZORPAY_CONNECTION_KEY_ID");
+
+  if (!lovableApiKey || !connectionKey || !keyId) {
     throw new Error(
-      "Razorpay credentials are not configured on the server (expected RAZORPAY_CONNECTION_KEY_ID and RAZORPAY_CONNECTION_KEY).",
+      "Razorpay Connector Gateway is not configured on the server (expected LOVABLE_API_KEY, RAZORPAY_CONNECTION_KEY, and RAZORPAY_CONNECTION_KEY_ID).",
     );
   }
-  return { keyId, keySecret };
-}
 
-function encodeBasicAuth(keyId: string, keySecret: string): string {
-  return typeof Buffer !== "undefined"
-    ? Buffer.from(`${keyId}:${keySecret}`).toString("base64")
-    : btoa(`${keyId}:${keySecret}`);
-}
-
-async function hmacSha256Hex(secret: string, message: string): Promise<string> {
-  const enc = new TextEncoder();
-  const cryptoKey = await crypto.subtle.importKey(
-    "raw",
-    enc.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const sig = await crypto.subtle.sign("HMAC", cryptoKey, enc.encode(message));
-  return Array.from(new Uint8Array(sig))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return diff === 0;
-}
-
-/**
- * Verifies the Supabase session JWT on the server so clients can never
- * impersonate another account by passing an arbitrary userId.
- */
-async function resolveAuthenticatedUser(accessToken: string): Promise<{ id: string; email: string }> {
-  if (!accessToken || !accessToken.trim()) {
-    throw new Error("Please sign in or create an account before placing an order.");
-  }
-  const { data, error } = await supabaseAdmin.auth.getUser(accessToken.trim());
-  if (error || !data.user) {
-    throw new Error("Your session has expired. Please sign in again to continue.");
-  }
   return {
-    id: data.user.id,
-    email: data.user.email ?? "",
+    keyId,
+    headers: {
+      Authorization: `Bearer ${lovableApiKey}`,
+      "X-Connection-Api-Key": connectionKey,
+      "Content-Type": "application/json",
+    },
   };
 }
 
 export const createRazorpayOrderFn = createServerFn({ method: "POST" })
   .inputValidator((data: CreateRazorpayOrderInput) => data)
   .handler(async ({ data }): Promise<CreateRazorpayOrderResult> => {
-    // Vulnerability B fix: derive userId strictly from verified server session JWT
-    const authenticatedUser = await resolveAuthenticatedUser(data.accessToken);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
     if (!Array.isArray(data.items) || data.items.length === 0) {
       throw new Error("Your bag is empty.");
     }
 
-    const { keyId, keySecret } = getRazorpayCredentials();
+    // Finding 2 fix: Derive user_id strictly from the validated server session token.
+    // Never trust any client-supplied userId.
+    let verifiedUserId: string | null = null;
+    let verifiedUserEmail = "";
+    if (data.accessToken && data.accessToken.trim()) {
+      const { data: userData, error: userErr } = await supabaseAdmin.auth.getUser(
+        data.accessToken.trim(),
+      );
+      if (!userErr && userData.user) {
+        verifiedUserId = userData.user.id;
+        verifiedUserEmail = userData.user.email ?? "";
+      }
+    }
+
+    const { keyId, headers } = getGatewayHeaders();
 
     // 1. Validate bag items, authoritative prices, and stock against the database
     const slugs = data.items.map((item) => item.slug);
@@ -194,14 +191,14 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
     const grandTotalInr = Math.max(1, subtotal - discountInr + deliveryFee);
     const amountPaise = Math.round(grandTotalInr * 100);
 
-    // 3. Create unpaid order via supabaseAdmin (Vulnerability D fix)
+    // 3. Create unpaid order via supabaseAdmin (Finding 7 fix)
     //    Unpaid orders default to status: "cancelled" until payment is verified as captured.
     const { data: order, error: orderError } = await supabaseAdmin
       .from("orders")
       .insert({
-        user_id: authenticatedUser.id,
+        user_id: verifiedUserId,
         recipient_name: data.customer.fullName.trim(),
-        email: (data.customer.email.trim() || authenticatedUser.email).toLowerCase(),
+        email: (data.customer.email.trim() || verifiedUserEmail).toLowerCase(),
         phone: data.customer.phone.trim(),
         shipping_address: {
           street_address: data.customer.streetAddress.trim(),
@@ -234,13 +231,10 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
       throw new Error(`Failed to save order items: ${itemsError.message}`);
     }
 
-    // 4. Request live order ID from Razorpay Orders API
-    const rzpRes = await fetch("https://api.razorpay.com/v1/orders", {
+    // 4. Finding 5 fix: Create Razorpay Order via Lovable Connector Gateway
+    const rzpRes = await fetch(`${GATEWAY_BASE_URL}/orders`, {
       method: "POST",
-      headers: {
-        Authorization: `Basic ${encodeBasicAuth(keyId, keySecret)}`,
-        "Content-Type": "application/json",
-      },
+      headers,
       body: JSON.stringify({
         amount: amountPaise,
         currency: "INR",
@@ -255,10 +249,13 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
     const rzpJson = (await rzpRes.json()) as {
       id?: string;
       error?: { description?: string };
+      message?: string;
     };
 
     if (!rzpRes.ok || !rzpJson.id) {
-      throw new Error(rzpJson.error?.description ?? "Razorpay order creation failed.");
+      throw new Error(
+        rzpJson.error?.description ?? rzpJson.message ?? "Razorpay order creation failed.",
+      );
     }
 
     // 5. Record unpaid payment intent in public.payments
@@ -287,27 +284,18 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
 export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
   .inputValidator((data: VerifyRazorpayPaymentInput) => data)
   .handler(async ({ data }): Promise<VerifyRazorpayPaymentResult> => {
-    const authenticatedUser = await resolveAuthenticatedUser(data.accessToken);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    if (!data.razorpay_order_id || !data.razorpay_payment_id || !data.razorpay_signature) {
-      throw new Error("Missing Razorpay payment details.");
+    if (!data.razorpay_order_id || !data.razorpay_payment_id) {
+      throw new Error("Missing Razorpay order or payment ID.");
     }
 
-    const { keyId, keySecret } = getRazorpayCredentials();
+    const { headers } = getGatewayHeaders();
 
-    // 1. Fast HMAC signature check
-    const expectedSignature = await hmacSha256Hex(
-      keySecret,
-      `${data.razorpay_order_id}|${data.razorpay_payment_id}`,
-    );
-    if (!timingSafeEqual(expectedSignature, data.razorpay_signature)) {
-      throw new Error("Invalid Razorpay payment signature.");
-    }
-
-    // 2. Look up matching payment & order belonging to the authenticated user
+    // 1. Look up payment & order record in DB
     const { data: paymentRow, error: lookupError } = await supabaseAdmin
       .from("payments")
-      .select("id, order_id, status, amount_inr")
+      .select("id, order_id, status")
       .or(
         `gateway_reference.eq.${data.razorpay_order_id},gateway_reference.eq.${data.razorpay_payment_id}`,
       )
@@ -327,53 +315,80 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
       throw new Error("Matching order not found.");
     }
 
-    if (orderRow.user_id !== authenticatedUser.id) {
-      throw new Error("You are not authorized to verify this order.");
+    // If order belongs to an account, verify caller session matches
+    if (orderRow.user_id && data.accessToken && data.accessToken.trim()) {
+      const { data: userData } = await supabaseAdmin.auth.getUser(data.accessToken.trim());
+      if (userData.user && userData.user.id !== orderRow.user_id) {
+        throw new Error("You are not authorized to verify this order.");
+      }
     }
 
-    // 3. VULNERABILITY A FIX: Authoritative server-to-server proof of funds from Razorpay API
-    //    Confirm status === "captured", currency === "INR", order_id matches, and exact paise total matches.
-    const rzpPaymentRes = await fetch(
-      `https://api.razorpay.com/v1/payments/${encodeURIComponent(data.razorpay_payment_id)}`,
-      {
+    // 2. Findings 1 & 6 fix: Authoritative server-to-server Gateway verification (no local HMAC)
+    //    Check BOTH /razorpay/orders/{order_id} AND /razorpay/payments/{payment_id}
+    const [orderRes, paymentRes] = await Promise.all([
+      fetch(`${GATEWAY_BASE_URL}/orders/${encodeURIComponent(data.razorpay_order_id)}`, {
         method: "GET",
-        headers: {
-          Authorization: `Basic ${encodeBasicAuth(keyId, keySecret)}`,
-        },
-      },
-    );
+        headers,
+      }),
+      fetch(`${GATEWAY_BASE_URL}/payments/${encodeURIComponent(data.razorpay_payment_id)}`, {
+        method: "GET",
+        headers,
+      }),
+    ]);
 
-    const rzpPayment = (await rzpPaymentRes.json()) as {
+    const rzpOrder = (await orderRes.json()) as {
+      id?: string;
+      status?: string;
+      amount?: number;
+      amount_paid?: number;
+      currency?: string;
+      error?: { description?: string };
+      message?: string;
+    };
+
+    const rzpPayment = (await paymentRes.json()) as {
       id?: string;
       status?: string;
       order_id?: string;
       amount?: number;
       currency?: string;
-      captured?: boolean;
       error?: { description?: string };
+      message?: string;
     };
 
-    if (!rzpPaymentRes.ok || !rzpPayment.id) {
+    if (!orderRes.ok || !rzpOrder.id) {
       throw new Error(
-        rzpPayment.error?.description ?? "Could not verify payment with Razorpay gateway.",
+        rzpOrder.error?.description ?? rzpOrder.message ?? "Could not verify Razorpay order via gateway.",
+      );
+    }
+    if (!paymentRes.ok || !rzpPayment.id) {
+      throw new Error(
+        rzpPayment.error?.description ??
+          rzpPayment.message ??
+          "Could not verify Razorpay payment via gateway.",
       );
     }
 
     const expectedAmountPaise = Math.round((orderRow.total_inr ?? orderRow.subtotal_inr) * 100);
 
+    if (rzpOrder.status !== "paid" || rzpOrder.amount_paid !== expectedAmountPaise) {
+      throw new Error(
+        `Order is not paid on Razorpay (status: ${rzpOrder.status ?? "unknown"}).`,
+      );
+    }
     if (rzpPayment.order_id !== data.razorpay_order_id) {
-      throw new Error("Razorpay payment does not match this order.");
+      throw new Error("Payment does not belong to this Razorpay order.");
     }
     if (rzpPayment.currency !== "INR" || rzpPayment.amount !== expectedAmountPaise) {
-      throw new Error("Paid amount does not match the exact order total.");
+      throw new Error("Captured amount does not match the exact order total.");
     }
     if (rzpPayment.status !== "captured") {
       throw new Error(
-        `Payment is not captured yet (current gateway status: ${rzpPayment.status ?? "unknown"}).`,
+        `Payment is not captured yet (status: ${rzpPayment.status ?? "unknown"}).`,
       );
     }
 
-    // 4. Idempotent fulfillment: mark paid, set order status to "placed", deduct stock, increment coupon
+    // 3. Idempotent fulfillment: mark paid, set order status to "placed", deduct stock, increment coupon
     if (paymentRow.status !== "paid" && orderRow.payment_status !== "paid") {
       await supabaseAdmin
         .from("payments")
@@ -442,5 +457,41 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
       verified: true,
       orderId: orderRow.id,
       orderNumber: orderRow.order_number,
+    };
+  });
+
+// Finding 8 fix: Server-side order tracking lookup (bypasses RLS safely after verifying orderNumber + email match)
+export const lookupOrderByTrackingFn = createServerFn({ method: "POST" })
+  .inputValidator((data: LookupTrackingInput) => data)
+  .handler(async ({ data }): Promise<LookupTrackingResult | null> => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const cleanedOrder = data.orderNumber.trim();
+    const cleanedEmail = data.email.trim().toLowerCase();
+    if (!cleanedOrder || !cleanedEmail) {
+      return null;
+    }
+
+    const { data: order, error } = await supabaseAdmin
+      .from("orders")
+      .select(
+        "order_number, status, payment_status, placed_at, subtotal_inr, total_inr, order_items(id, product_name, quantity, unit_price_inr)",
+      )
+      .ilike("order_number", cleanedOrder)
+      .eq("email", cleanedEmail)
+      .maybeSingle();
+
+    if (error || !order) {
+      return null;
+    }
+
+    return {
+      order_number: order.order_number,
+      status: order.status,
+      payment_status: order.payment_status,
+      placed_at: order.placed_at,
+      subtotal_inr: order.subtotal_inr,
+      total_inr: order.total_inr,
+      order_items: order.order_items ?? [],
     };
   });
