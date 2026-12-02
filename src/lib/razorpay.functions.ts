@@ -102,8 +102,7 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
       throw new Error("Your bag is empty.");
     }
 
-    // Finding 2 fix: Derive user_id strictly from the validated server session token.
-    // Never trust any client-supplied userId.
+    // Derive user_id strictly from validated session token on the server (never trust client userId)
     let verifiedUserId: string | null = null;
     let verifiedUserEmail = "";
     if (data.accessToken && data.accessToken.trim()) {
@@ -191,8 +190,7 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
     const grandTotalInr = Math.max(1, subtotal - discountInr + deliveryFee);
     const amountPaise = Math.round(grandTotalInr * 100);
 
-    // 3. Create unpaid order via supabaseAdmin (Finding 7 fix)
-    //    Unpaid orders default to status: "cancelled" until payment is verified as captured.
+    // 3. Create unpaid order via supabaseAdmin (defaults to status: "cancelled" until paid)
     const { data: order, error: orderError } = await supabaseAdmin
       .from("orders")
       .insert({
@@ -231,7 +229,7 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
       throw new Error(`Failed to save order items: ${itemsError.message}`);
     }
 
-    // 4. Finding 5 fix: Create Razorpay Order via Lovable Connector Gateway
+    // 4. Create Razorpay Order via Lovable Connector Gateway
     const rzpRes = await fetch(`${GATEWAY_BASE_URL}/orders`, {
       method: "POST",
       headers,
@@ -315,7 +313,7 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
       throw new Error("Matching order not found.");
     }
 
-    // If order belongs to an account, verify caller session matches
+    // If order belongs to an authenticated user, verify caller session matches
     if (orderRow.user_id && data.accessToken && data.accessToken.trim()) {
       const { data: userData } = await supabaseAdmin.auth.getUser(data.accessToken.trim());
       if (userData.user && userData.user.id !== orderRow.user_id) {
@@ -323,8 +321,7 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
       }
     }
 
-    // 2. Findings 1 & 6 fix: Authoritative server-to-server Gateway verification (no local HMAC)
-    //    Check BOTH /razorpay/orders/{order_id} AND /razorpay/payments/{payment_id}
+    // 2. Authoritative server-to-server Gateway verification (no local HMAC)
     const [orderRes, paymentRes] = await Promise.all([
       fetch(`${GATEWAY_BASE_URL}/orders/${encodeURIComponent(data.razorpay_order_id)}`, {
         method: "GET",
@@ -388,7 +385,7 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
       );
     }
 
-    // 3. Idempotent fulfillment: mark paid, set order status to "placed", deduct stock, increment coupon
+    // 3. Idempotent fulfillment: mark paid, set status to "placed", deduct stock, increment coupon
     if (paymentRow.status !== "paid" && orderRow.payment_status !== "paid") {
       await supabaseAdmin
         .from("payments")
@@ -406,7 +403,6 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
         })
         .eq("id", orderRow.id);
 
-      // Deduct stock for every purchased item & record inventory movement
       const { data: orderItems } = await supabaseAdmin
         .from("order_items")
         .select("product_id, quantity")
@@ -428,10 +424,10 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
               .update({ stock_qty: nextQty })
               .eq("id", prod.id);
 
+            // Insert ONLY valid inventory_movements columns (no resulting_qty)
             await supabaseAdmin.from("inventory_movements").insert({
               product_id: prod.id,
               quantity_delta: -item.quantity,
-              resulting_qty: nextQty,
               reason: `Order ${orderRow.order_number} paid — stock deducted`,
             });
           }
@@ -460,7 +456,6 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
     };
   });
 
-// Finding 8 fix: Server-side order tracking lookup (bypasses RLS safely after verifying orderNumber + email match)
 export const lookupOrderByTrackingFn = createServerFn({ method: "POST" })
   .inputValidator((data: LookupTrackingInput) => data)
   .handler(async ({ data }): Promise<LookupTrackingResult | null> => {
@@ -478,7 +473,7 @@ export const lookupOrderByTrackingFn = createServerFn({ method: "POST" })
         "order_number, status, payment_status, placed_at, subtotal_inr, total_inr, order_items(id, product_name, quantity, unit_price_inr)",
       )
       .ilike("order_number", cleanedOrder)
-      .eq("email", cleanedEmail)
+      .ilike("email", cleanedEmail)
       .maybeSingle();
 
     if (error || !order) {
