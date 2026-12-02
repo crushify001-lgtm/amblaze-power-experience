@@ -2033,54 +2033,509 @@
   color: #f59e0b;
   letter-spacing: 0.1em;
 }
-
 /* ==========================================================================
-   MOBILE SMOOTHNESS & RENDER PERFORMANCE
+   AMBLAZE COMPLETE MULTI-DEVICE RESPONSIVE SYSTEM
+   Tailored per breakpoint:
+     - Compact Phones : <= 389px
+     - Standard Phones: <= 639px
+     - Tablets        : 640px – 1023px
+     - Laptops        : 1024px – 1279px
+     - Wide Desktops  : >= 1280px
+   Preserves all existing brand colors, typography, and layout structure.
    ========================================================================== */
 
-.category-section,
-.featured-section,
-.comparison-section,
-.cable-story-section,
-.campaign-section,
-.complete-setup-section,
-.final-cta-section,
-.site-footer {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 480px;
+html,
+body {
+  overflow-x: clip;
+  max-width: 100%;
+  -webkit-text-size-adjust: 100%;
 }
 
-@media (max-width: 640px) {
-  .category-section,
-  .featured-section,
-  .comparison-section,
-  .cable-story-section,
-  .complete-setup-section {
-    padding: 2.75rem 1rem;
+img,
+svg,
+video,
+canvas {
+  max-width: 100%;
+}
+
+/* Smooth momentum scrolling for horizontal strips & tables */
+.comparison-table-wrap,
+.collection-tabs,
+.shop-sort,
+.product-thumbnails,
+.cable-rail {
+  -webkit-overflow-scrolling: touch;
+}
+
+.comparison-table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+/* Touch-friendly 44px minimum tap targets on touch devices only */
+@media (pointer: coarse) {
+  button,
+  [role="button"],
+  [role="tab"],
+  a.text-link,
+  a.nav-link,
+  select {
+    min-height: 44px;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   1. PHONES (<= 639px)
+   -------------------------------------------------------------------------- */
+@media (max-width: 639px) {
+  /* Prevent iOS Safari auto-zoom when focusing inputs */
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
   }
 
+  /* Header & Announcement */
+  .announcement-strip {
+    font-size: 0.72rem;
+    padding: 0.45rem 0.75rem;
+    line-height: 1.35;
+  }
+
+  .site-header {
+    padding-left: 0.75rem;
+    padding-right: 0.75rem;
+  }
+
+  .site-nav {
+    min-height: 3.75rem;
+    gap: 0.5rem;
+  }
+
+  .brand-wordmark {
+    font-size: 1.05rem;
+    letter-spacing: 0.08em;
+  }
+
+  .nav-actions {
+    gap: 0.35rem;
+  }
+
+  /* Cart Drawer & Dialogs */
+  .cart-drawer {
+    width: 100vw !important;
+    max-width: 100vw !important;
+    padding-bottom: max(1rem, env(safe-area-inset-bottom));
+  }
+
+  .drawer-item {
+    gap: 0.75rem;
+    padding: 0.75rem 0;
+  }
+
+  .drawer-item-image {
+    width: 4.25rem;
+    height: 4.25rem;
+  }
+
+  [role="dialog"] {
+    width: calc(100vw - 1.25rem) !important;
+    max-width: calc(100vw - 1.25rem) !important;
+    max-height: calc(100dvh - 1.5rem);
+    overflow-y: auto;
+    padding: 1.25rem !important;
+  }
+
+  /* Homepage Hero & Sections */
+  .hero-section {
+    padding: 1.75rem 1rem 2.25rem;
+  }
+
+  .hero-inner {
+    grid-template-columns: 1fr;
+    gap: 1.5rem;
+  }
+
+  .hero-copy h1 {
+    font-size: clamp(1.85rem, 8.2vw, 2.5rem);
+    line-height: 1.08;
+  }
+
+  .hero-support {
+    font-size: 0.9375rem;
+    line-height: 1.55;
+  }
+
+  .hero-actions {
+    flex-direction: column;
+    width: 100%;
+    gap: 0.65rem;
+  }
+
+  .hero-actions > *,
+  .hero-primary-action,
+  .hero-secondary-action {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .brand-intro-section,
+  .category-section,
+  .featured-section,
+  .charger-story-section,
+  .cable-story-section,
+  .campaign-section,
+  .complete-setup-section,
+  .comparison-section,
+  .final-cta-section {
+    padding-left: 1rem;
+    padding-right: 1rem;
+    padding-top: 2.5rem;
+    padding-bottom: 2.5rem;
+  }
+
+  .section-heading {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.75rem;
+  }
+
+  .section-heading h2 {
+    font-size: clamp(1.45rem, 6.5vw, 1.9rem);
+    line-height: 1.15;
+  }
+
+  .category-panels {
+    grid-template-columns: 1fr;
+    gap: 1rem;
+  }
+
+  .category-panel {
+    padding: 1.35rem;
+    min-height: auto;
+  }
+
+  .story-panel,
+  .campaign-section > *,
+  .complete-setup-section .setup-products {
+    grid-template-columns: 1fr;
+    gap: 1.25rem;
+  }
+
+  .setup-actions {
+    flex-direction: column;
+    width: 100%;
+  }
+
+  .setup-actions > * {
+    width: 100%;
+    justify-content: center;
+  }
+
+  /* Product Grid & Product Cards (clean 2-column mobile grid for easy browsing) */
   .product-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.75rem;
   }
 
-  .product-card-details {
+  .product-card {
+    border-radius: 1rem;
     padding: 0.75rem;
   }
 
+  .product-card-image,
+  .product-image-frame {
+    aspect-ratio: 1 / 1;
+  }
+
   .product-card-title {
-    font-size: 0.825rem;
+    font-size: 0.85rem;
+    line-height: 1.3;
   }
 
-  .product-card-footer strong {
-    font-size: 0.95rem;
+  .product-card-category {
+    font-size: 0.65rem;
   }
 
-  .setup-products {
+  .product-card-highlights {
+    font-size: 0.72rem;
+  }
+
+  .product-card-footer {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.5rem;
+  }
+
+  .product-card-actions {
+    width: 100%;
+    display: flex;
+    gap: 0.4rem;
+  }
+
+  .product-card-actions > * {
+    flex: 1;
+    justify-content: center;
+    padding-left: 0.5rem;
+    padding-right: 0.5rem;
+    font-size: 0.75rem;
+  }
+
+  /* Shop Page */
+  .shop-page {
+    padding: 1.5rem 1rem 3rem;
+  }
+
+  .shop-heading-section {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.85rem;
+  }
+
+  .shop-heading-copy h1 {
+    font-size: clamp(1.75rem, 7.5vw, 2.25rem);
+  }
+
+  .shop-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.75rem;
+  }
+
+  .shop-search,
+  .shop-sort {
+    width: 100%;
+  }
+
+  .shop-sort {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 0.2rem;
+  }
+
+  .shop-sort::-webkit-scrollbar,
+  .collection-tabs::-webkit-scrollbar,
+  .product-thumbnails::-webkit-scrollbar {
+    display: none;
+  }
+
+  .collection-tabs {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    white-space: nowrap;
+    gap: 0.5rem;
+  }
+
+  .shop-help-band {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1rem;
+    padding: 1.5rem;
+  }
+
+  /* Product Detail Page */
+  .product-page {
+    padding: 1.25rem 1rem 3rem;
+  }
+
+  .breadcrumbs {
+    font-size: 0.75rem;
+    flex-wrap: wrap;
+    row-gap: 0.25rem;
+  }
+
+  .product-detail-layout {
+    grid-template-columns: 1fr;
+    gap: 1.5rem;
+  }
+
+  .product-gallery-main {
+    aspect-ratio: 1 / 1;
+    border-radius: 1.25rem;
+  }
+
+  .product-thumbnails {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 0.5rem;
+    scrollbar-width: none;
+  }
+
+  .product-thumbnail {
+    flex: 0 0 4rem;
+    height: 4rem;
+  }
+
+  .product-detail-copy h1 {
+    font-size: clamp(1.4rem, 6vw, 1.85rem);
+    line-height: 1.18;
+  }
+
+  .product-detail-price-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.2rem;
+  }
+
+  .product-detail-price-row strong {
+    font-size: clamp(1.55rem, 6.5vw, 1.9rem);
+  }
+
+  .product-detail-actions {
+    flex-direction: column;
+    width: 100%;
+    gap: 0.65rem;
+  }
+
+  .product-detail-actions > * {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .spec-row {
+    flex-wrap: wrap;
+    gap: 0.25rem 0.75rem;
+    font-size: 0.8125rem;
+  }
+
+  .product-description-section,
+  .product-reviews-section,
+  .product-related-section {
+    margin-top: 2.25rem;
+    padding-top: 1.75rem;
+  }
+
+  .review-list {
     grid-template-columns: 1fr;
   }
 
-  .setup-cross {
-    display: none;
+  /* Comparison Table */
+  .comparison-table th,
+  .comparison-table td {
+    padding: 0.75rem 0.65rem;
+    font-size: 0.8125rem;
+    white-space: nowrap;
+  }
+
+  /* Footer */
+  .site-footer {
+    padding: 2.5rem 1rem calc(2rem + env(safe-area-inset-bottom));
+  }
+
+  .footer-main {
+    grid-template-columns: 1fr;
+    gap: 2rem;
+  }
+
+  .footer-input-row {
+    flex-direction: column;
+    gap: 0.6rem;
+  }
+
+  .footer-input-row > * {
+    width: 100%;
+  }
+
+  .footer-bottom {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.75rem;
+    font-size: 0.75rem;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   2. EXTRA-COMPACT PHONES (<= 389px, e.g. iPhone SE / Galaxy Mini)
+   -------------------------------------------------------------------------- */
+@media (max-width: 389px) {
+  .product-grid {
+    grid-template-columns: 1fr;
+    gap: 0.85rem;
+  }
+
+  .hero-copy h1 {
+    font-size: 1.65rem;
+  }
+
+  .brand-wordmark {
+    font-size: 0.95rem;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   3. TABLETS (640px – 1023px)
+   -------------------------------------------------------------------------- */
+@media (min-width: 640px) and (max-width: 1023px) {
+  .shop-page,
+  .product-page {
+    padding-left: 1.5rem;
+    padding-right: 1.5rem;
+  }
+
+  .hero-inner {
+    grid-template-columns: 1fr;
+    gap: 2rem;
+  }
+
+  .product-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.15rem;
+  }
+
+  .product-detail-layout {
+    grid-template-columns: 1fr;
+    gap: 2rem;
+  }
+
+  .category-panels {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .footer-main {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2rem;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   4. LAPTOPS (1024px – 1279px)
+   -------------------------------------------------------------------------- */
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .product-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.25rem;
+  }
+
+  .product-detail-layout {
+    gap: 2.5rem;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   5. LARGE DESKTOPS & ULTRAWIDE (>= 1280px)
+   -------------------------------------------------------------------------- */
+@media (min-width: 1280px) {
+  .product-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1.35rem;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   6. ACCESSIBILITY: REDUCED MOTION
+   -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
