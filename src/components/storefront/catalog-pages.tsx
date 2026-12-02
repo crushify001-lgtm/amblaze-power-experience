@@ -1,6 +1,6 @@
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Link, useRouter } from "@tanstack/react-router";
-import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Minus,
   Plus,
+  BadgeCheck,
   Search,
   Star,
   ZoomIn,
@@ -15,7 +16,6 @@ import {
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
   DialogContent,
@@ -27,12 +27,13 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   filterCatalog,
   formatPrice,
+  getStockDisplay,
   productCategory,
   productsQueryOptions,
   readSpec,
   type CatalogProduct,
 } from "@/lib/catalog";
-import { useAuth, useCart } from "./app-context";
+import { useCart } from "./app-context";
 import { ProductGrid, ProductImage } from "./product";
 
 export interface ShopSearchState {
@@ -78,7 +79,8 @@ export function ShopPage({
         if (String(wattage ?? "") !== wattageFilter) return false;
       }
       if (pathCategory === "cables" && connectorFilter !== "all") {
-        const haystack = `${product.name} ${product.slug} ${JSON.stringify(product.specifications)}`.toLocaleLowerCase();
+        const haystack =
+          `${product.name} ${product.slug} ${JSON.stringify(product.specifications)}`.toLocaleLowerCase();
         if (connectorFilter === "type-c to c") {
           return haystack.includes("type-c to c") || product.slug === "cable-type-c-to-c";
         }
@@ -179,7 +181,7 @@ export function ShopPage({
 
       {pathCategory !== "cables" && (
         <div className="mt-4 flex flex-wrap items-center gap-2" aria-label="Filter by wattage">
-          <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mr-1">
+          <span className="mr-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             Wattage
           </span>
           {WATTAGE_FILTERS.map((watt) => (
@@ -199,7 +201,7 @@ export function ShopPage({
 
       {pathCategory === "cables" && (
         <div className="mt-4 flex flex-wrap items-center gap-2" aria-label="Filter by connector type">
-          <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mr-1">
+          <span className="mr-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             Connector
           </span>
           {CONNECTOR_FILTERS.map((item) => (
@@ -425,44 +427,39 @@ interface ReviewItem {
   title: string;
   body: string;
   created_at: string;
+  reviewer_name?: string | null;
 }
 
 export function ProductDetailPage({ slug }: { slug: string }) {
   const { data: products } = useSuspenseQuery(productsQueryOptions);
   const product = products.find((entry) => entry.slug === slug);
   const { add, setQuantity: setCartQuantity, items, setCartOpen } = useCart();
-  const { user } = useAuth();
   const router = useRouter();
-  const queryClient = useQueryClient();
-
   const [qty, setQty] = useState(1);
-  const [reviewRating, setReviewRating] = useState(5);
-  const [reviewTitle, setReviewTitle] = useState("");
-  const [reviewBody, setReviewBody] = useState("");
-  const [submittingReview, setSubmittingReview] = useState(false);
 
   const reviewsQuery = useQuery<ReviewItem[]>({
     queryKey: ["product-reviews", product?.id],
     enabled: Boolean(product?.id),
+    staleTime: 0,
     queryFn: async () => {
       if (!product) return [];
       const { data, error } = await supabase
         .from("reviews")
-        .select("id, rating, title, body, created_at")
+        .select("*")
         .eq("product_id", product.id)
         .eq("is_published", true)
         .order("created_at", { ascending: false })
-        .limit(10);
+        .limit(20);
       if (error) throw error;
-      return data ?? [];
+      return (data ?? []) as unknown as ReviewItem[];
     },
   });
 
   if (!product) {
     return (
-      <main className="product-page text-center py-20">
+      <main className="product-page py-20 text-center">
         <p className="eyebrow">AMBLAZE / PRODUCT NOT FOUND</p>
-        <h1 className="text-3xl font-bold text-[#080D19] mb-4">We couldn’t find that product.</h1>
+        <h1 className="mb-4 text-3xl font-bold text-[#080D19]">We couldn’t find that product.</h1>
         <Button asChild>
           <Link to="/shop/{-$category}" params={{}} search={{ q: "", sort: "featured" }}>
             Browse all products
@@ -474,6 +471,15 @@ export function ProductDetailPage({ slug }: { slug: string }) {
 
   const activeProduct = product;
   const category = productCategory(activeProduct);
+  const stock = getStockDisplay(activeProduct.stock_qty);
+  const publishedReviews = reviewsQuery.data ?? [];
+  const averageRating =
+    publishedReviews.length > 0
+      ? (
+          publishedReviews.reduce((sum, r) => sum + r.rating, 0) / publishedReviews.length
+        ).toFixed(1)
+      : null;
+
   const keys: [string, string][] = [
     ["Listed output", "wattage_w"],
     ["Output current", "output_current_a"],
@@ -503,12 +509,6 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   const related = products
     .filter((entry) => entry.id !== activeProduct.id && productCategory(entry) === category)
     .slice(0, 4);
-  const stockLabel =
-    activeProduct.stock_qty === null
-      ? "Availability to be confirmed"
-      : activeProduct.stock_qty === 0
-        ? "Currently out of stock"
-        : `In stock (${activeProduct.stock_qty} available)`;
 
   function addSelectedQuantity() {
     if (activeProduct.stock_qty === 0) return;
@@ -540,36 +540,19 @@ export function ProductDetailPage({ slug }: { slug: string }) {
     await router.navigate({ to: "/checkout" });
   }
 
-  async function submitReview(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!user) {
-      toast.message("Sign in to submit a product review.");
-      await router.navigate({ to: "/account" });
-      return;
-    }
-    if (!reviewTitle.trim() || !reviewBody.trim()) {
-      toast.error("Please add a headline and review note.");
-      return;
-    }
-    setSubmittingReview(true);
-    const { error } = await supabase.from("reviews").insert({
-      product_id: activeProduct.id,
-      user_id: user.id,
-      rating: reviewRating,
-      title: reviewTitle.trim(),
-      body: reviewBody.trim(),
-    });
-    setSubmittingReview(false);
-    if (error) {
-      toast.error("We couldn’t save your review. Please try again.");
-      return;
-    }
-    setReviewTitle("");
-    setReviewBody("");
-    setReviewRating(5);
-    toast.success("Thank you! Your review has been submitted.");
-    await queryClient.invalidateQueries({ queryKey: ["product-reviews", activeProduct.id] });
-  }
+  const stockDotClass =
+    stock.tone === "critical" || stock.tone === "out"
+      ? "status-dot status-dot--empty"
+      : stock.tone === "low" || stock.tone === "pending"
+        ? "status-dot status-dot--pending"
+        : "status-dot";
+
+  const stockTextClass =
+    stock.tone === "critical" || stock.tone === "out"
+      ? "text-red-600 font-semibold"
+      : stock.tone === "low"
+        ? "text-amber-700 font-semibold"
+        : "text-[#080D19]";
 
   return (
     <main className="product-page">
@@ -588,31 +571,31 @@ export function ProductDetailPage({ slug }: { slug: string }) {
         <div className="product-detail-copy">
           <p className="eyebrow">AMBLAZE / {category.toUpperCase()}</p>
           <h1>{activeProduct.name}</h1>
+
+          {averageRating && (
+            <div className="mb-3 inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">
+              <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+              <span>{averageRating}</span>
+              <span className="text-amber-700/80">
+                ({publishedReviews.length} {publishedReviews.length === 1 ? "review" : "reviews"})
+              </span>
+            </div>
+          )}
+
           <p className="product-detail-description">{activeProduct.description}</p>
           <div className="product-detail-price-row">
             <strong>{formatPrice(activeProduct.price_inr)}</strong>
             <span>Current listing price · Inclusive of all taxes</span>
           </div>
-          <p className="stock-status">
-            <span
-              className={
-                activeProduct.stock_qty === null
-                  ? "status-dot status-dot--pending"
-                  : activeProduct.stock_qty > 0
-                    ? "status-dot"
-                    : "status-dot status-dot--empty"
-              }
-            />
-            {stockLabel}
+
+          <p className={`stock-status ${stockTextClass}`}>
+            <span className={stockDotClass} />
+            {stock.label}
           </p>
-          <p className="text-xs text-muted-foreground mb-3">
-            Estimated delivery: 3–5 business days across India (confirmed at checkout).
+
+          <p className="mb-3 text-xs text-muted-foreground">
+            Estimated delivery: 3–5 business days across India.
           </p>
-          {activeProduct.stock_qty === null && (
-            <p className="inventory-note">
-              Your bag can be prepared, but checkout will wait until AMBLAZE confirms stock.
-            </p>
-          )}
 
           <div className="mt-4 flex items-center gap-3">
             <span className="text-sm font-semibold text-[#080D19]">Quantity</span>
@@ -621,7 +604,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="h-8 w-8 rounded-full"
+                className="h-9 w-9 rounded-full"
                 aria-label="Decrease quantity"
                 onClick={() => setQty((current) => Math.max(1, current - 1))}
               >
@@ -632,7 +615,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="h-8 w-8 rounded-full"
+                className="h-9 w-9 rounded-full"
                 aria-label="Increase quantity"
                 onClick={() =>
                   setQty((current) => {
@@ -650,7 +633,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
             <Button
               type="button"
               size="lg"
-              className="rounded-full bg-[#FF6538] hover:bg-[#FF8A54] text-white"
+              className="h-12 rounded-full bg-[#FF6538] px-7 text-white hover:bg-[#FF8A54]"
               disabled={activeProduct.stock_qty === 0}
               onClick={addToBag}
             >
@@ -660,7 +643,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
               type="button"
               size="lg"
               variant="outline"
-              className="rounded-full"
+              className="h-12 rounded-full px-7"
               disabled={activeProduct.stock_qty === 0}
               onClick={() => void buyNow()}
             >
@@ -697,7 +680,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
           <p className="eyebrow">A closer look</p>
           <h2>Made for everyday use.</h2>
         </div>
-        <p className="mt-3 max-w-3xl text-muted-foreground leading-relaxed">
+        <p className="mt-3 max-w-3xl leading-relaxed text-muted-foreground">
           {activeProduct.description} Product information is based on the supplied seller listing;
           device compatibility should be checked against your own equipment.
         </p>
@@ -706,20 +689,45 @@ export function ProductDetailPage({ slug }: { slug: string }) {
       <section className="product-reviews-section">
         <div className="section-heading">
           <div>
-            <p className="eyebrow">Customer notes</p>
-            <h2>Reviews</h2>
+            <p className="eyebrow">Verified Buyer Notes</p>
+            <h2>Customer Reviews</h2>
           </div>
+          <p className="text-xs text-muted-foreground">
+            Reviews can be submitted from{" "}
+            <Link to="/account/orders" className="font-semibold text-[#245FFF] hover:underline">
+              Your Orders
+            </Link>{" "}
+            after delivery.
+          </p>
         </div>
+
         {reviewsQuery.isPending ? (
           <p className="empty-inline">Loading reviews…</p>
-        ) : reviewsQuery.data?.length ? (
+        ) : publishedReviews.length ? (
           <div className="review-list">
-            {reviewsQuery.data.map((review: ReviewItem) => (
+            {publishedReviews.map((review: ReviewItem) => (
               <article key={review.id} className="review-row">
-                <span aria-label={`${review.rating} out of 5 stars`}>
-                  {"★".repeat(review.rating)}
-                </span>
-                <strong>{review.title}</strong>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-amber-500" aria-label={`${review.rating} out of 5 stars`}>
+                      {"★".repeat(review.rating)}
+                    </span>
+                    <span className="text-xs font-semibold text-[#080D19]">
+                      {review.reviewer_name || "AMBLAZE Buyer"}
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                      <BadgeCheck className="h-3 w-3" /> Verified Purchase
+                    </span>
+                  </div>
+                  <time className="text-[11px] font-medium text-muted-foreground">
+                    {new Date(review.created_at).toLocaleDateString("en-IN", {
+                      day: "numeric",
+                      month: "short",
+                      year: "numeric",
+                    })}
+                  </time>
+                </div>
+                <strong className="text-[#080D19]">{review.title}</strong>
                 <p className="text-sm text-muted-foreground">{review.body}</p>
               </article>
             ))}
@@ -727,45 +735,6 @@ export function ProductDetailPage({ slug }: { slug: string }) {
         ) : (
           <p className="empty-inline">No published reviews yet.</p>
         )}
-
-        <form
-          onSubmit={(event) => void submitReview(event)}
-          className="mt-8 max-w-xl rounded-2xl border border-border bg-white p-6 space-y-4"
-        >
-          <h3 className="text-lg font-semibold text-[#080D19]">Write a review</h3>
-          <div className="flex items-center gap-1" role="radiogroup" aria-label="Star rating">
-            {[1, 2, 3, 4, 5].map((star) => (
-              <Button
-                key={star}
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label={`Rate ${star} stars`}
-                onClick={() => setReviewRating(star)}
-              >
-                <Star
-                  className={`h-5 w-5 ${star <= reviewRating ? "fill-amber-400 text-amber-400" : "text-muted-foreground"}`}
-                />
-              </Button>
-            ))}
-          </div>
-          <Input
-            value={reviewTitle}
-            onChange={(event) => setReviewTitle(event.target.value)}
-            placeholder="Review headline"
-            aria-label="Review headline"
-          />
-          <Textarea
-            value={reviewBody}
-            onChange={(event) => setReviewBody(event.target.value)}
-            placeholder="Share how this charger or cable performs in your daily setup..."
-            aria-label="Review details"
-            rows={3}
-          />
-          <Button type="submit" disabled={submittingReview}>
-            {submittingReview ? "Submitting..." : user ? "Submit review" : "Sign in to review"}
-          </Button>
-        </form>
       </section>
 
       <section className="product-related-section">
