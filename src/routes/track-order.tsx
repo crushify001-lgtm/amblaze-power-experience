@@ -6,9 +6,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { supabase } from "@/integrations/supabase/client";
-import type { Tables } from "@/integrations/supabase/types";
 import { formatPrice } from "@/lib/catalog";
+import { lookupOrderByTrackingFn, type LookupTrackingResult } from "@/lib/razorpay.functions";
 
 export const Route = createFileRoute("/track-order")({
   head: () => ({
@@ -20,15 +19,11 @@ export const Route = createFileRoute("/track-order")({
   component: TrackOrderPage,
 });
 
-type OrderWithItems = Tables<"orders"> & {
-  order_items: Tables<"order_items">[];
-};
-
 function TrackOrderPage() {
   const [orderNumber, setOrderNumber] = useState("");
   const [email, setEmail] = useState("");
   const [searching, setSearching] = useState(false);
-  const [result, setResult] = useState<OrderWithItems | null>(null);
+  const [result, setResult] = useState<LookupTrackingResult | null>(null);
   const [notFound, setNotFound] = useState(false);
 
   async function handleLookup(event: FormEvent<HTMLFormElement>) {
@@ -42,24 +37,22 @@ function TrackOrderPage() {
 
     setSearching(true);
     setNotFound(false);
-    const { data, error } = await supabase
-      .from("orders")
-      .select("*, order_items(*)")
-      .eq("order_number", cleanedOrder)
-      .eq("email", cleanedEmail)
-      .maybeSingle();
-    setSearching(false);
 
-    if (error) {
-      toast.error("We couldn't look up that order right now. Please sign in or try again.");
-      return;
+    try {
+      const data = await lookupOrderByTrackingFn({
+        data: { orderNumber: cleanedOrder, email: cleanedEmail },
+      });
+      setSearching(false);
+      if (!data) {
+        setResult(null);
+        setNotFound(true);
+        return;
+      }
+      setResult(data);
+    } catch {
+      setSearching(false);
+      toast.error("We couldn't look up that order right now. Please try again.");
     }
-    if (!data) {
-      setResult(null);
-      setNotFound(true);
-      return;
-    }
-    setResult(data as OrderWithItems);
   }
 
   return (
@@ -99,7 +92,7 @@ function TrackOrderPage() {
           <Button
             type="submit"
             disabled={searching}
-            className="rounded-full bg-[#080D19] hover:bg-[#101A2D] text-white px-7"
+            className="rounded-full bg-[#080D19] px-7 text-white hover:bg-[#101A2D]"
           >
             <Search className="h-4 w-4" /> {searching ? "Searching..." : "Track Order"}
           </Button>
@@ -117,13 +110,21 @@ function TrackOrderPage() {
       )}
 
       {result && (
-        <section className="mt-6 rounded-2xl border border-border bg-white p-6 space-y-4">
+        <section className="mt-6 space-y-4 rounded-2xl border border-border bg-white p-6">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-4">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 Order Reference
               </p>
               <h2 className="text-xl font-bold text-[#080D19]">{result.order_number}</h2>
+              <p className="text-xs text-muted-foreground">
+                Placed{" "}
+                {new Date(result.placed_at).toLocaleDateString("en-IN", {
+                  day: "numeric",
+                  month: "short",
+                  year: "numeric",
+                })}
+              </p>
             </div>
             <div className="flex items-center gap-2">
               <Badge variant="secondary" className="capitalize">
