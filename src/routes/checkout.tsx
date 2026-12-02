@@ -1,17 +1,28 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { useServerFn } from "@tanstack/react-start";
-import { ArrowLeft, CheckCircle2, Lock, ShieldCheck, Tag, X } from "lucide-react";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Lock,
+  Mail,
+  ShieldCheck,
+  Sparkles,
+  Tag,
+  UserCheck,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/integrations/supabase/client";
+import { lovable } from "@/integrations/lovable";
 import type { Tables } from "@/integrations/supabase/types";
 import { formatPrice, productsQueryOptions } from "@/lib/catalog";
-import { confirmRazorpayPayment, createRazorpayOrder } from "@/lib/razorpay.functions";
+import { createRazorpayOrderFn, verifyRazorpayPaymentFn } from "@/lib/razorpay.functions";
 import { useAuth, useCart } from "@/components/storefront/app-context";
 
 const COUPON_STORAGE_KEY = "amblaze.coupon.v1";
@@ -23,15 +34,20 @@ export const Route = createFileRoute("/checkout")({
   head: () => ({
     meta: [
       { title: "Checkout | AMBLAZE" },
-      { name: "description", content: "Complete your AMBLAZE order securely with Razorpay UPI, Cards, and Netbanking." },
-      { property: "og:title", content: "Checkout | AMBLAZE" },
-      { property: "og:description", content: "Complete your AMBLAZE order securely with Razorpay." },
-      { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary" },
+      {
+        name: "description",
+        content: "Complete your AMBLAZE order securely with Razorpay UPI, Cards, and Netbanking.",
+      },
     ],
   }),
   component: CheckoutPage,
 });
+
+interface RazorpaySuccessResponse {
+  razorpay_payment_id: string;
+  razorpay_order_id: string;
+  razorpay_signature: string;
+}
 
 interface RazorpayOptions {
   key: string;
@@ -42,21 +58,13 @@ interface RazorpayOptions {
   order_id: string;
   prefill: { name: string; email: string; contact: string };
   theme: { color: string };
-  handler: () => void;
+  handler: (response: RazorpaySuccessResponse) => void;
   modal?: { ondismiss?: () => void };
-}
-
-interface RazorpayInstance {
-  open: () => void;
-  on: (
-    event: "payment.failed",
-    callback: (response: { error?: { description?: string } }) => void,
-  ) => void;
 }
 
 declare global {
   interface Window {
-    Razorpay?: new (options: RazorpayOptions) => RazorpayInstance;
+    Razorpay?: new (options: RazorpayOptions) => { open: () => void };
   }
 }
 
@@ -92,12 +100,196 @@ interface CheckoutFormState {
 
 type CheckoutErrors = Partial<Record<keyof CheckoutFormState, string>>;
 
+function CheckoutAuthGate() {
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+
+  async function handleSignIn(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!authEmail.trim() || !authPassword) {
+      toast.error("Enter both email and password.");
+      return;
+    }
+    setAuthBusy(true);
+    const { error } = await supabase.auth.signInWithPassword({
+      email: authEmail.trim(),
+      password: authPassword,
+    });
+    setAuthBusy(false);
+    if (error) {
+      toast.error(error.message);
+      return;
+    }
+    toast.success("Signed in! You can now complete your order.");
+  }
+
+  async function handleSignUp(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!authEmail.trim() || authPassword.length < 6) {
+      toast.error("Enter a valid email and a password of at least 6 characters.");
+      return;
+    }
+    setAuthBusy(true);
+    const { error } = await supabase.auth.signUp({
+      email: authEmail.trim(),
+      password: authPassword,
+    });
+    setAuthBusy(false);
+    if (error) {
+      toast.error(error.message);
+      return;
+    }
+    toast.success("Account created! If email confirmation is enabled, check your inbox.");
+  }
+
+  async function handleMagicLink() {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(authEmail.trim())) {
+      toast.error("Enter a valid email address.");
+      return;
+    }
+    setAuthBusy(true);
+    const { error } = await supabase.auth.signInWithOtp({
+      email: authEmail.trim(),
+      options: {
+        emailRedirectTo:
+          typeof window !== "undefined" ? `${window.location.origin}/checkout` : undefined,
+      },
+    });
+    setAuthBusy(false);
+    if (error) {
+      toast.error(error.message);
+      return;
+    }
+    toast.success("Magic sign-in link sent! Check your email.");
+  }
+
+  async function handleGoogleSignIn() {
+    setAuthBusy(true);
+    const result = await lovable.auth.signInWithOAuth("google", {
+      redirect_uri:
+        typeof window !== "undefined" ? `${window.location.origin}/checkout` : "/checkout",
+    });
+    setAuthBusy(false);
+    if ("error" in result && result.error) {
+      toast.error("Google sign-in could not be completed. Please try again.");
+    }
+  }
+
+  return (
+    <div className="mx-auto max-w-[500px] rounded-3xl border border-border bg-white p-7 shadow-sm">
+      <div className="mb-4 inline-flex items-center gap-1.5 rounded-full bg-[#245FFF]/10 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-[#245FFF]">
+        <UserCheck className="h-3.5 w-3.5" /> Account Required to Order
+      </div>
+      <h2 className="text-2xl font-bold text-[#080D19]">Sign in or create an account</h2>
+      <p className="mt-1.5 text-sm text-muted-foreground">
+        An AMBLAZE account is required to place orders, track live delivery status, and leave
+        verified product reviews. Your bag is safely preserved.
+      </p>
+
+      <Button
+        type="button"
+        variant="outline"
+        disabled={authBusy}
+        className="mt-5 w-full rounded-full"
+        onClick={() => void handleGoogleSignIn()}
+      >
+        <Sparkles className="h-4 w-4 text-[#245FFF]" /> Continue with Google
+      </Button>
+
+      <div className="my-5 flex items-center gap-3 text-xs text-muted-foreground">
+        <span className="h-px flex-1 bg-border" />
+        <span>OR CONTINUE WITH EMAIL</span>
+        <span className="h-px flex-1 bg-border" />
+      </div>
+
+      <Tabs defaultValue="signin">
+        <TabsList className="grid w-full grid-cols-2">
+          <TabsTrigger value="signin">Sign In</TabsTrigger>
+          <TabsTrigger value="signup">Create Account</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="signin" className="mt-4">
+          <form onSubmit={(e) => void handleSignIn(e)} className="space-y-3.5">
+            <div className="space-y-1.5">
+              <Label htmlFor="chk-signin-email">Email</Label>
+              <Input
+                id="chk-signin-email"
+                type="email"
+                value={authEmail}
+                onChange={(e) => setAuthEmail(e.target.value)}
+                placeholder="you@example.com"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="chk-signin-password">Password</Label>
+              <Input
+                id="chk-signin-password"
+                type="password"
+                value={authPassword}
+                onChange={(e) => setAuthPassword(e.target.value)}
+                placeholder="••••••••"
+              />
+            </div>
+            <Button
+              type="submit"
+              disabled={authBusy}
+              className="w-full rounded-full bg-[#080D19] text-white hover:bg-[#101A2D]"
+            >
+              {authBusy ? "Signing in..." : "Sign In & Continue to Checkout"}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={authBusy}
+              className="w-full text-xs text-[#245FFF]"
+              onClick={() => void handleMagicLink()}
+            >
+              <Mail className="h-3.5 w-3.5" /> Email me a Magic Sign-In Link
+            </Button>
+          </form>
+        </TabsContent>
+
+        <TabsContent value="signup" className="mt-4">
+          <form onSubmit={(e) => void handleSignUp(e)} className="space-y-3.5">
+            <div className="space-y-1.5">
+              <Label htmlFor="chk-signup-email">Email</Label>
+              <Input
+                id="chk-signup-email"
+                type="email"
+                value={authEmail}
+                onChange={(e) => setAuthEmail(e.target.value)}
+                placeholder="you@example.com"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="chk-signup-password">Password (min 6 characters)</Label>
+              <Input
+                id="chk-signup-password"
+                type="password"
+                value={authPassword}
+                onChange={(e) => setAuthPassword(e.target.value)}
+                placeholder="Create a password"
+              />
+            </div>
+            <Button
+              type="submit"
+              disabled={authBusy}
+              className="w-full rounded-full bg-[#FF6538] text-white hover:bg-[#FF8A54]"
+            >
+              {authBusy ? "Creating account..." : "Create Account & Continue"}
+            </Button>
+          </form>
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
 function CheckoutPage() {
   const { data: products } = useSuspenseQuery(productsQueryOptions);
   const { items, remove } = useCart();
-  const { user } = useAuth();
-  const createRazorpayOrderFn = useServerFn(createRazorpayOrder);
-  const confirmRazorpayPaymentFn = useServerFn(confirmRazorpayPayment);
+  const { user, loading: authLoading } = useAuth();
 
   const [form, setForm] = useState<CheckoutFormState>({
     fullName: "",
@@ -116,6 +308,12 @@ function CheckoutPage() {
   const [couponInput, setCouponInput] = useState("");
   const [appliedCoupon, setAppliedCoupon] = useState<Tables<"coupons"> | null>(null);
   const [checkingCoupon, setCheckingCoupon] = useState(false);
+
+  useEffect(() => {
+    if (user?.email) {
+      setForm((prev) => ({ ...prev, email: prev.email || user.email || "" }));
+    }
+  }, [user?.email]);
 
   const savedAddressesQuery = useQuery({
     queryKey: ["checkout-addresses", user?.id],
@@ -271,6 +469,10 @@ function CheckoutPage() {
 
   async function handleRazorpayCheckout(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!user) {
+      toast.error("Please sign in or create an account to place your order.");
+      return;
+    }
     if (lines.length === 0) {
       toast.error("Your bag is empty.");
       return;
@@ -285,66 +487,24 @@ function CheckoutPage() {
 
     setSubmitting(true);
 
-    // 1. Load Razorpay Checkout script
-    const sdkLoaded = await loadRazorpayScript();
-    if (!sdkLoaded || !window.Razorpay) {
-      setSubmitting(false);
-      toast.error("Unable to load Razorpay Checkout. Check your internet connection and retry.");
-      return;
-    }
-
     try {
-      const orderData = await createRazorpayOrderFn({
-        data: {
-          items: lines.map((line) => ({ slug: line.product.slug, quantity: line.quantity })),
-          couponCode: appliedCoupon?.code ?? null,
-          customer: form,
-        },
-      });
-
-      let confirmationStarted = false;
-      const checkPayment = async () => {
-        if (confirmationStarted) return;
-        confirmationStarted = true;
-
-        for (let attempt = 0; attempt < 3; attempt += 1) {
-          try {
-            const result = await confirmRazorpayPaymentFn({ data: { orderId: orderData.orderId } });
-            if (result.status === "paid") {
-              for (const line of lines) remove(line.product.slug);
-              window.sessionStorage.removeItem(COUPON_STORAGE_KEY);
-              setConfirmedOrderNumber(result.orderNumber ?? orderData.orderNumber);
-              setSubmitting(false);
-              toast.success(`Payment verified! Order ${result.orderNumber ?? orderData.orderNumber} confirmed.`);
-              return;
-            }
-            if (result.status === "not_found") break;
-          } catch (error) {
-            if (attempt === 2) {
-              setSubmitting(false);
-              toast.error(
-                error instanceof Error
-                  ? error.message
-                  : "We could not confirm the payment yet. Your bag is still saved.",
-              );
-              return;
-            }
-          }
-
-          if (attempt < 2) await new Promise((resolve) => window.setTimeout(resolve, 1200));
-        }
-
+      const sdkLoaded = await loadRazorpayScript();
+      if (!sdkLoaded || !window.Razorpay) {
         setSubmitting(false);
-        toast.message("Payment is not confirmed yet. Your bag is still saved.");
-      };
-
-      if (!window.Razorpay) {
-        setSubmitting(false);
-        toast.error("Razorpay Checkout could not start. Please retry.");
+        toast.error("Unable to load Razorpay Checkout. Check your internet connection and retry.");
         return;
       }
 
-      const razorpay = new window.Razorpay({
+      const orderData = await createRazorpayOrderFn({
+        data: {
+          items: lines.map((l) => ({ slug: l.product.slug, quantity: l.quantity })),
+          couponCode: appliedCoupon?.code ?? null,
+          customer: form,
+          userId: user.id,
+        },
+      });
+
+      const rzp = new window.Razorpay({
         key: orderData.keyId,
         amount: orderData.amountPaise,
         currency: orderData.currency,
@@ -357,21 +517,45 @@ function CheckoutPage() {
           contact: form.phone.trim(),
         },
         theme: { color: "#080D19" },
-        handler: () => void checkPayment(),
-        modal: { ondismiss: () => void checkPayment() },
+        handler: (response: RazorpaySuccessResponse) => {
+          void verifyRazorpayPaymentFn({ data: response })
+            .then((result) => {
+              setSubmitting(false);
+              if (!result.verified) {
+                toast.error("Payment verification failed. Contact support with your order number.");
+                return;
+              }
+              for (const line of lines) {
+                remove(line.product.slug);
+              }
+              if (typeof window !== "undefined") {
+                window.sessionStorage.removeItem(COUPON_STORAGE_KEY);
+              }
+              setConfirmedOrderNumber(orderData.orderNumber);
+              toast.success(`Payment verified! Order ${orderData.orderNumber} confirmed.`);
+            })
+            .catch((err: unknown) => {
+              setSubmitting(false);
+              toast.error(
+                err instanceof Error
+                  ? err.message
+                  : "Payment verification failed. Please check Your Orders.",
+              );
+            });
+        },
+        modal: {
+          ondismiss: () => {
+            setSubmitting(false);
+            toast.message("Payment cancelled. Your bag is still saved.");
+          },
+        },
       });
 
-      razorpay.on("payment.failed", (response) => {
-        setSubmitting(false);
-        toast.error(response.error?.description ?? "Payment was not completed. Your bag is saved.");
-      });
-      razorpay.open();
-    } catch (error) {
+      rzp.open();
+    } catch (err) {
       setSubmitting(false);
       toast.error(
-        error instanceof Error
-          ? error.message
-          : "We could not start Razorpay Checkout. Please try again.",
+        err instanceof Error ? err.message : "Could not initialize Razorpay checkout.",
       );
     }
   }
@@ -416,7 +600,11 @@ function CheckoutPage() {
         </Link>
       </div>
 
-      {lines.length === 0 ? (
+      {authLoading ? (
+        <div className="py-16 text-center text-sm text-muted-foreground">Checking account...</div>
+      ) : !user ? (
+        <CheckoutAuthGate />
+      ) : lines.length === 0 ? (
         <div className="rounded-2xl border border-border bg-white p-10 text-center">
           <h2 className="text-xl font-semibold text-[#080D19]">Nothing to check out yet</h2>
           <p className="mt-2 text-sm text-muted-foreground">Add products to your bag first.</p>
@@ -433,7 +621,10 @@ function CheckoutPage() {
             noValidate
             className="space-y-5 rounded-2xl border border-border bg-white p-6 lg:col-span-7"
           >
-            <h2 className="text-lg font-bold text-[#080D19]">Shipping Address</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-lg font-bold text-[#080D19]">Shipping Address</h2>
+              <span className="text-xs text-muted-foreground">Signed in as {user.email}</span>
+            </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-1.5 sm:col-span-2">
@@ -541,8 +732,9 @@ function CheckoutPage() {
             <div className="flex items-start gap-2.5 rounded-xl bg-[#f5f7fc] p-4 text-xs text-muted-foreground">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#245FFF]" />
               <span>
-                Secured by <strong>Razorpay</strong> — pay via UPI, Credit/Debit Cards, or
-                Netbanking. Orders are confirmed only after Razorpay verifies the payment.
+                Secured by <strong>Razorpay</strong> — pay via UPI, Google Pay, PhonePe,
+                Credit/Debit Cards, or Netbanking. Orders are confirmed only after server-side
+                signature verification.
               </span>
             </div>
 
