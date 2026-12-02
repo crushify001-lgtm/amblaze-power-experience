@@ -495,12 +495,20 @@ function CheckoutPage() {
         return;
       }
 
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData.session?.access_token;
+      if (!accessToken) {
+        setSubmitting(false);
+        toast.error("Your session expired. Please sign in again.");
+        return;
+      }
+
       const orderData = await createRazorpayOrderFn({
         data: {
+          accessToken,
           items: lines.map((l) => ({ slug: l.product.slug, quantity: l.quantity })),
           couponCode: appliedCoupon?.code ?? null,
           customer: form,
-          userId: user.id,
         },
       });
 
@@ -518,7 +526,7 @@ function CheckoutPage() {
         },
         theme: { color: "#080D19" },
         handler: (response: RazorpaySuccessResponse) => {
-          void verifyRazorpayPaymentFn({ data: response })
+          void verifyRazorpayPaymentFn({ data: { accessToken, ...response } })
             .then((result) => {
               setSubmitting(false);
               if (!result.verified) {
@@ -532,7 +540,7 @@ function CheckoutPage() {
                 window.sessionStorage.removeItem(COUPON_STORAGE_KEY);
               }
               setConfirmedOrderNumber(orderData.orderNumber);
-              toast.success(`Payment verified! Order ${orderData.orderNumber} confirmed.`);
+              toast.success(`Payment verified! Order ${orderData.orderNumber} placed.`);
             })
             .catch((err: unknown) => {
               setSubmitting(false);
@@ -568,9 +576,9 @@ function CheckoutPage() {
             <CheckCircle2 className="h-8 w-8" />
           </div>
           <p className="eyebrow">AMBLAZE / PAYMENT VERIFIED</p>
-          <h1 className="text-3xl font-bold text-[#080D19]">Order Confirmed!</h1>
+          <h1 className="text-3xl font-bold text-[#080D19]">Order Placed!</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            Your payment has been verified via Razorpay. Order reference:{" "}
+            Your payment has been captured and verified via Razorpay. Order reference:{" "}
             <strong className="text-[#080D19]">{confirmedOrderNumber}</strong>
           </p>
           <div className="mt-7 flex flex-wrap justify-center gap-3">
@@ -734,7 +742,7 @@ function CheckoutPage() {
               <span>
                 Secured by <strong>Razorpay</strong> — pay via UPI, Google Pay, PhonePe,
                 Credit/Debit Cards, or Netbanking. Orders are confirmed only after server-side
-                signature verification.
+                gateway capture verification.
               </span>
             </div>
 
