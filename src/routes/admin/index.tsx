@@ -5,6 +5,7 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  CreditCard,
   Eye,
   EyeOff,
   IndianRupee,
@@ -13,9 +14,11 @@ import {
   Lock,
   LogOut,
   Mail,
+  MapPin,
   Megaphone,
   MessageSquare,
   Package,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -107,12 +110,20 @@ interface BannersTableClient {
 }
 
 type ReviewWithProduct = Tables<"reviews"> & {
+  reviewer_name?: string | null;
   products: { name: string; slug: string } | null;
 };
 
 type OrderWithItems = Tables<"orders"> & {
   order_items: Tables<"order_items">[];
+  payments: Pick<Tables<"payments">, "id" | "gateway" | "gateway_reference" | "status">[];
 };
+
+function readJsonField(obj: Json, key: string): string {
+  if (typeof obj !== "object" || obj === null || Array.isArray(obj)) return "";
+  const val = (obj as Record<string, Json>)[key];
+  return typeof val === "string" ? val : "";
+}
 
 async function checkLockout(email: string): Promise<LockoutRow> {
   const client = supabase as unknown as SecurityRpcClient;
@@ -476,7 +487,7 @@ function UnlockedAdminCommandCenter({
     queryFn: async () => {
       const { data, error } = await supabase
         .from("orders")
-        .select("*, order_items(*)")
+        .select("*, order_items(*), payments(id, gateway, gateway_reference, status)")
         .order("placed_at", { ascending: false });
       if (error) throw error;
       return (data ?? []) as OrderWithItems[];
@@ -582,6 +593,87 @@ function UnlockedAdminCommandCenter({
   const [newConnector, setNewConnector] = useState("");
   const [newImageUrl, setNewImageUrl] = useState("");
   const [newDescription, setNewDescription] = useState("");
+
+  // Edit Product modal
+  const [editProductTarget, setEditProductTarget] = useState<Tables<"products"> | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editDesc, setEditDesc] = useState("");
+  const [editWattage, setEditWattage] = useState("");
+  const [editConnector, setEditConnector] = useState("");
+  const [editImageUrl, setEditImageUrl] = useState("");
+
+  function openEditProduct(product: Tables<"products">) {
+    setEditProductTarget(product);
+    setEditName(product.name);
+    setEditDesc(product.description);
+    const specs =
+      typeof product.specifications === "object" &&
+      product.specifications !== null &&
+      !Array.isArray(product.specifications)
+        ? (product.specifications as Record<string, Json>)
+        : {};
+    setEditWattage(specs["wattage_w"] !== undefined ? String(specs["wattage_w"]) : "");
+    setEditConnector(typeof specs["connector"] === "string" ? specs["connector"] : "");
+    setEditImageUrl("");
+  }
+
+  async function saveEditedProduct(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editProductTarget || !editName.trim()) {
+      toast.error("Product name is required.");
+      return;
+    }
+    const existingSpecs =
+      typeof editProductTarget.specifications === "object" &&
+      editProductTarget.specifications !== null &&
+      !Array.isArray(editProductTarget.specifications)
+        ? { ...(editProductTarget.specifications as Record<string, Json>) }
+        : {};
+    if (editWattage.trim() && Number.isFinite(Number(editWattage))) {
+      existingSpecs["wattage_w"] = Number(editWattage);
+    }
+    if (editConnector.trim()) {
+      existingSpecs["connector"] = editConnector.trim();
+    }
+
+    setBusyKey(`edit-${editProductTarget.id}`);
+    const { data, error } = await supabase
+      .from("products")
+      .update({
+        name: editName.trim(),
+        description: editDesc.trim() || editProductTarget.description,
+        specifications: existingSpecs,
+      })
+      .eq("id", editProductTarget.id)
+      .select("id");
+
+    if (error || !data?.length) {
+      setBusyKey(null);
+      toast.error(error?.message ?? "Product update blocked by RLS.");
+      return;
+    }
+
+    if (editImageUrl.trim()) {
+      await supabase
+        .from("product_images")
+        .update({ is_primary: false })
+        .eq("product_id", editProductTarget.id);
+      await supabase.from("product_images").insert({
+        product_id: editProductTarget.id,
+        asset_key: `${editProductTarget.slug}-custom-${Date.now()}`,
+        image_url: editImageUrl.trim(),
+        alt_text: `${editName.trim()} studio photo`,
+        is_primary: true,
+        sort_order: 0,
+        source_url: "https://amblaze.store",
+      });
+    }
+
+    setBusyKey(null);
+    setEditProductTarget(null);
+    toast.success("Product details updated live!");
+    await syncStorefront();
+  }
 
   // Coupons / Banners / Campaign
   const [couponCode, setCouponCode] = useState("");
@@ -1197,7 +1289,7 @@ function UnlockedAdminCommandCenter({
             {section === "products" && (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="relative flex-1 min-w-[220px] max-w-sm">
+                  <div className="relative min-w-[220px] max-w-sm flex-1">
                     <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white/40" />
                     <Input
                       value={productSearch}
@@ -1332,16 +1424,28 @@ function UnlockedAdminCommandCenter({
                             Star
                           </label>
                         </div>
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          aria-label={`Remove ${product.name}`}
-                          className="h-9 w-9 text-white/50 hover:bg-red-500/15 hover:text-red-400"
-                          onClick={() => void deleteProduct(product)}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            aria-label={`Edit ${product.name}`}
+                            className="h-9 w-9 text-white/60 hover:bg-[#245FFF]/20 hover:text-[#9FC5FF]"
+                            onClick={() => openEditProduct(product)}
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            aria-label={`Remove ${product.name}`}
+                            className="h-9 w-9 text-white/50 hover:bg-red-500/15 hover:text-red-400"
+                            onClick={() => void deleteProduct(product)}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -1440,15 +1544,44 @@ function UnlockedAdminCommandCenter({
                           </select>
                         </div>
                       </div>
-                      <div className="rounded-xl bg-[#080D19]/70 px-3.5 py-2.5 text-xs text-[#B8C7E0]">
-                        {order.order_items.map((item) => (
-                          <div key={item.id} className="flex justify-between py-0.5">
-                            <span>
-                              {item.product_name} × {item.quantity}
-                            </span>
-                            <span>{formatPrice(item.unit_price_inr * item.quantity)}</span>
-                          </div>
-                        ))}
+                      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                        <div className="rounded-xl bg-[#080D19]/70 px-3.5 py-2.5 text-xs text-[#B8C7E0]">
+                          <p className="mb-1 flex items-center gap-1.5 font-semibold text-white">
+                            <MapPin className="h-3.5 w-3.5 text-[#FF6538]" /> Shipping Address
+                          </p>
+                          <p>
+                            {[
+                              readJsonField(order.shipping_address, "street_address"),
+                              readJsonField(order.shipping_address, "city"),
+                              readJsonField(order.shipping_address, "state"),
+                              readJsonField(order.shipping_address, "postal_code"),
+                            ]
+                              .filter(Boolean)
+                              .join(", ") || "Address not recorded"}
+                          </p>
+                          {readJsonField(order.shipping_address, "delivery_notes") && (
+                            <p className="mt-1 text-[11px] text-amber-300">
+                              Note: {readJsonField(order.shipping_address, "delivery_notes")}
+                            </p>
+                          )}
+                          {order.payments?.[0]?.gateway_reference && (
+                            <p className="mt-2 flex items-center gap-1.5 font-mono text-[11px] text-emerald-300">
+                              <CreditCard className="h-3.5 w-3.5" />
+                              Razorpay Ref: {order.payments[0].gateway_reference}
+                            </p>
+                          )}
+                        </div>
+                        <div className="rounded-xl bg-[#080D19]/70 px-3.5 py-2.5 text-xs text-[#B8C7E0]">
+                          <p className="mb-1 font-semibold text-white">Items</p>
+                          {order.order_items.map((item) => (
+                            <div key={item.id} className="flex justify-between py-0.5">
+                              <span>
+                                {item.product_name} × {item.quantity}
+                              </span>
+                              <span>{formatPrice(item.unit_price_inr * item.quantity)}</span>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     </div>
                   ))
@@ -1519,6 +1652,9 @@ function UnlockedAdminCommandCenter({
                         <div className="flex items-center gap-2">
                           <span className="text-amber-400">{"★".repeat(review.rating)}</span>
                           <strong className="text-sm text-white">{review.title}</strong>
+                          <span className="text-[11px] text-[#9FB0CC]">
+                            by {review.reviewer_name || "Verified Buyer"}
+                          </span>
                         </div>
                         <p className="text-xs leading-relaxed text-[#B8C7E0]">{review.body}</p>
                       </div>
@@ -1931,6 +2067,66 @@ function UnlockedAdminCommandCenter({
               className="h-11 w-full rounded-full bg-[#FF6538] font-semibold text-white hover:bg-[#FF8A54]"
             >
               {busyKey === "create-product" ? "Publishing..." : "Publish Product"}
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* EDIT PRODUCT MODAL */}
+      <Dialog
+        open={Boolean(editProductTarget)}
+        onOpenChange={(open) => !open && setEditProductTarget(null)}
+      >
+        <DialogContent className="max-w-lg border-[#245FFF]/35 bg-[#101A2D] text-white">
+          <DialogHeader>
+            <DialogTitle className="font-display text-xl uppercase text-white">
+              Edit Product Details
+            </DialogTitle>
+            <DialogDescription className="text-xs text-[#9FB0CC]">
+              Update title, specs, description, or primary photo. Changes go live immediately.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={(e) => void saveEditedProduct(e)} className="space-y-3.5">
+            <Input
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              placeholder="Product Name *"
+              className="border-white/15 bg-[#080D19] text-white"
+            />
+            <div className="grid grid-cols-2 gap-3">
+              <Input
+                type="number"
+                value={editWattage}
+                onChange={(e) => setEditWattage(e.target.value)}
+                placeholder="Wattage (W)"
+                className="border-white/15 bg-[#080D19] text-white"
+              />
+              <Input
+                value={editConnector}
+                onChange={(e) => setEditConnector(e.target.value)}
+                placeholder="Connector (e.g. Type-C PD)"
+                className="border-white/15 bg-[#080D19] text-white"
+              />
+            </div>
+            <Input
+              value={editImageUrl}
+              onChange={(e) => setEditImageUrl(e.target.value)}
+              placeholder="New Primary Image URL (leave blank to keep current)"
+              className="border-white/15 bg-[#080D19] text-white"
+            />
+            <Textarea
+              value={editDesc}
+              onChange={(e) => setEditDesc(e.target.value)}
+              rows={3}
+              placeholder="Product description..."
+              className="border-white/15 bg-[#080D19] text-white"
+            />
+            <Button
+              type="submit"
+              disabled={busyKey === `edit-${editProductTarget?.id ?? ""}`}
+              className="h-11 w-full rounded-full bg-[#245FFF] font-semibold text-white hover:bg-[#4789FF]"
+            >
+              {busyKey === `edit-${editProductTarget?.id ?? ""}` ? "Saving..." : "Save Changes Live"}
             </Button>
           </form>
         </DialogContent>
