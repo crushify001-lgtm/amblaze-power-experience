@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { ArrowRight, Minus, Plus, ShoppingBag, Sparkles, Tag, Trash2, X } from "lucide-react";
@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
-import { formatPrice, productImage, productsQueryOptions } from "@/lib/catalog";
+import { formatPrice, getStockDisplay, productImage, productsQueryOptions } from "@/lib/catalog";
 import { useCart } from "@/components/storefront/app-context";
 
 const COUPON_STORAGE_KEY = "amblaze.coupon.v1";
@@ -43,6 +43,24 @@ function CartPage() {
   const [appliedCoupon, setAppliedCoupon] = useState<Tables<"coupons"> | null>(null);
   const [checkingCoupon, setCheckingCoupon] = useState(false);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const savedCode = window.sessionStorage.getItem(COUPON_STORAGE_KEY);
+    if (!savedCode) return;
+    void supabase
+      .from("coupons")
+      .select("*")
+      .ilike("code", savedCode)
+      .eq("is_active", true)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (data) {
+          setAppliedCoupon(data);
+          setCouponInput(data.code);
+        }
+      });
+  }, []);
+
   const lines = useMemo(
     () =>
       items.flatMap((line) => {
@@ -67,17 +85,17 @@ function CartPage() {
     const { data, error } = await supabase
       .from("coupons")
       .select("*")
-      .eq("code", code)
+      .ilike("code", code)
       .eq("is_active", true)
       .maybeSingle();
     setCheckingCoupon(false);
 
     if (error) {
-      toast.error("Couldn't validate coupon right now. Please try again.");
+      toast.error(`Couldn't validate coupon: ${error.message}`);
       return;
     }
     if (!data) {
-      toast.error("That coupon code is not valid or has expired.");
+      toast.error("Invalid or inactive coupon code.");
       return;
     }
     const now = Date.now();
@@ -138,7 +156,7 @@ function CartPage() {
           <p className="mt-2 text-sm text-muted-foreground">
             Explore our 25W–80W wall chargers and durable fast-charging cables.
           </p>
-          <Button asChild className="mt-6 rounded-full bg-[#FF6538] hover:bg-[#FF8A54] text-white">
+          <Button asChild className="mt-6 rounded-full bg-[#FF6538] text-white hover:bg-[#FF8A54]">
             <Link to="/shop/{-$category}" params={{}} search={{ q: "", sort: "featured" }}>
               Browse Collection <ArrowRight className="h-4 w-4" />
             </Link>
@@ -149,6 +167,14 @@ function CartPage() {
           <section className="space-y-4 lg:col-span-8" aria-label="Bag items">
             {lines.map(({ product, quantity }) => {
               const image = productImage(product);
+              const stock = getStockDisplay(product.stock_qty);
+              const stockToneClass =
+                stock.tone === "critical" || stock.tone === "out"
+                  ? "text-red-600 font-semibold"
+                  : stock.tone === "low"
+                    ? "text-amber-700 font-medium"
+                    : "text-emerald-700";
+
               return (
                 <article
                   key={product.id}
@@ -174,9 +200,10 @@ function CartPage() {
                     >
                       {product.name}
                     </Link>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      {formatPrice(product.price_inr)} each
-                    </p>
+                    <div className="mt-1 flex flex-wrap items-center gap-3 text-xs">
+                      <span className="text-muted-foreground">{formatPrice(product.price_inr)} each</span>
+                      <span className={stockToneClass}>{stock.label}</span>
+                    </div>
                     <div className="mt-3 flex flex-wrap items-center gap-3">
                       <div className="inline-flex items-center rounded-full border border-border px-1">
                         <Button
@@ -200,7 +227,13 @@ function CartPage() {
                           size="icon"
                           className="h-8 w-8 rounded-full"
                           aria-label={`Increase ${product.name} quantity`}
-                          onClick={() => setQuantity(product.slug, quantity + 1)}
+                          onClick={() => {
+                            if (product.stock_qty !== null && quantity >= product.stock_qty) {
+                              toast.error("The requested quantity is not available.");
+                              return;
+                            }
+                            setQuantity(product.slug, quantity + 1);
+                          }}
                         >
                           <Plus className="h-3.5 w-3.5" />
                         </Button>
@@ -226,11 +259,14 @@ function CartPage() {
           </section>
 
           <aside className="lg:col-span-4">
-            <div className="rounded-2xl border border-border bg-white p-6 space-y-5">
+            <div className="space-y-5 rounded-2xl border border-border bg-white p-6">
               <h2 className="text-lg font-bold text-[#080D19]">Order Summary</h2>
 
               <form onSubmit={(event) => void applyCoupon(event)} className="space-y-2">
-                <label htmlFor="coupon-code" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                <label
+                  htmlFor="coupon-code"
+                  className="text-xs font-semibold uppercase tracking-wider text-muted-foreground"
+                >
                   Coupon Code
                 </label>
                 <div className="flex gap-2">
@@ -238,7 +274,7 @@ function CartPage() {
                     id="coupon-code"
                     value={couponInput}
                     onChange={(event) => setCouponInput(event.target.value)}
-                    placeholder="Enter code"
+                    placeholder="e.g. AMBLAZE10"
                     disabled={checkingCoupon}
                   />
                   <Button type="submit" variant="outline" disabled={checkingCoupon}>
@@ -269,13 +305,13 @@ function CartPage() {
                 </div>
                 {discount > 0 && (
                   <div className="flex justify-between text-emerald-700">
-                    <span>Coupon Discount</span>
+                    <span>Coupon ({appliedCoupon?.code})</span>
                     <span className="font-medium">−{formatPrice(discount)}</span>
                   </div>
                 )}
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Shipping</span>
-                  <span className="font-medium">Calculated at checkout</span>
+                  <span className="text-muted-foreground">Delivery</span>
+                  <span className="font-medium text-emerald-700">Complimentary</span>
                 </div>
                 <div className="flex justify-between border-t border-border pt-3 text-base font-bold text-[#080D19]">
                   <span>Estimated Total</span>
@@ -286,7 +322,7 @@ function CartPage() {
               <Button
                 type="button"
                 size="lg"
-                className="w-full rounded-full bg-[#FF6538] hover:bg-[#FF8A54] text-white"
+                className="w-full rounded-full bg-[#FF6538] text-white hover:bg-[#FF8A54]"
                 onClick={() => void proceedToCheckout()}
               >
                 Proceed to Checkout <ArrowRight className="h-4 w-4" />
