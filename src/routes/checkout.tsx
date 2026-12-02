@@ -1,25 +1,13 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import {
-  ArrowLeft,
-  CheckCircle2,
-  Lock,
-  Mail,
-  ShieldCheck,
-  Sparkles,
-  Tag,
-  UserCheck,
-  X,
-} from "lucide-react";
+import { ArrowLeft, CheckCircle2, Lock, ShieldCheck, Tag, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/integrations/supabase/client";
-import { lovable } from "@/integrations/lovable";
 import type { Tables } from "@/integrations/supabase/types";
 import { formatPrice, productsQueryOptions } from "@/lib/catalog";
 import { createRazorpayOrderFn, verifyRazorpayPaymentFn } from "@/lib/razorpay.functions";
@@ -100,196 +88,10 @@ interface CheckoutFormState {
 
 type CheckoutErrors = Partial<Record<keyof CheckoutFormState, string>>;
 
-function CheckoutAuthGate() {
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [authBusy, setAuthBusy] = useState(false);
-
-  async function handleSignIn(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!authEmail.trim() || !authPassword) {
-      toast.error("Enter both email and password.");
-      return;
-    }
-    setAuthBusy(true);
-    const { error } = await supabase.auth.signInWithPassword({
-      email: authEmail.trim(),
-      password: authPassword,
-    });
-    setAuthBusy(false);
-    if (error) {
-      toast.error(error.message);
-      return;
-    }
-    toast.success("Signed in! You can now complete your order.");
-  }
-
-  async function handleSignUp(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!authEmail.trim() || authPassword.length < 6) {
-      toast.error("Enter a valid email and a password of at least 6 characters.");
-      return;
-    }
-    setAuthBusy(true);
-    const { error } = await supabase.auth.signUp({
-      email: authEmail.trim(),
-      password: authPassword,
-    });
-    setAuthBusy(false);
-    if (error) {
-      toast.error(error.message);
-      return;
-    }
-    toast.success("Account created! If email confirmation is enabled, check your inbox.");
-  }
-
-  async function handleMagicLink() {
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(authEmail.trim())) {
-      toast.error("Enter a valid email address.");
-      return;
-    }
-    setAuthBusy(true);
-    const { error } = await supabase.auth.signInWithOtp({
-      email: authEmail.trim(),
-      options: {
-        emailRedirectTo:
-          typeof window !== "undefined" ? `${window.location.origin}/checkout` : undefined,
-      },
-    });
-    setAuthBusy(false);
-    if (error) {
-      toast.error(error.message);
-      return;
-    }
-    toast.success("Magic sign-in link sent! Check your email.");
-  }
-
-  async function handleGoogleSignIn() {
-    setAuthBusy(true);
-    const result = await lovable.auth.signInWithOAuth("google", {
-      redirect_uri:
-        typeof window !== "undefined" ? `${window.location.origin}/checkout` : "/checkout",
-    });
-    setAuthBusy(false);
-    if ("error" in result && result.error) {
-      toast.error("Google sign-in could not be completed. Please try again.");
-    }
-  }
-
-  return (
-    <div className="mx-auto max-w-[500px] rounded-3xl border border-border bg-white p-7 shadow-sm">
-      <div className="mb-4 inline-flex items-center gap-1.5 rounded-full bg-[#245FFF]/10 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-[#245FFF]">
-        <UserCheck className="h-3.5 w-3.5" /> Account Required to Order
-      </div>
-      <h2 className="text-2xl font-bold text-[#080D19]">Sign in or create an account</h2>
-      <p className="mt-1.5 text-sm text-muted-foreground">
-        An AMBLAZE account is required to place orders, track live delivery status, and leave
-        verified product reviews. Your bag is safely preserved.
-      </p>
-
-      <Button
-        type="button"
-        variant="outline"
-        disabled={authBusy}
-        className="mt-5 w-full rounded-full"
-        onClick={() => void handleGoogleSignIn()}
-      >
-        <Sparkles className="h-4 w-4 text-[#245FFF]" /> Continue with Google
-      </Button>
-
-      <div className="my-5 flex items-center gap-3 text-xs text-muted-foreground">
-        <span className="h-px flex-1 bg-border" />
-        <span>OR CONTINUE WITH EMAIL</span>
-        <span className="h-px flex-1 bg-border" />
-      </div>
-
-      <Tabs defaultValue="signin">
-        <TabsList className="grid w-full grid-cols-2">
-          <TabsTrigger value="signin">Sign In</TabsTrigger>
-          <TabsTrigger value="signup">Create Account</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="signin" className="mt-4">
-          <form onSubmit={(e) => void handleSignIn(e)} className="space-y-3.5">
-            <div className="space-y-1.5">
-              <Label htmlFor="chk-signin-email">Email</Label>
-              <Input
-                id="chk-signin-email"
-                type="email"
-                value={authEmail}
-                onChange={(e) => setAuthEmail(e.target.value)}
-                placeholder="you@example.com"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="chk-signin-password">Password</Label>
-              <Input
-                id="chk-signin-password"
-                type="password"
-                value={authPassword}
-                onChange={(e) => setAuthPassword(e.target.value)}
-                placeholder="••••••••"
-              />
-            </div>
-            <Button
-              type="submit"
-              disabled={authBusy}
-              className="w-full rounded-full bg-[#080D19] text-white hover:bg-[#101A2D]"
-            >
-              {authBusy ? "Signing in..." : "Sign In & Continue to Checkout"}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={authBusy}
-              className="w-full text-xs text-[#245FFF]"
-              onClick={() => void handleMagicLink()}
-            >
-              <Mail className="h-3.5 w-3.5" /> Email me a Magic Sign-In Link
-            </Button>
-          </form>
-        </TabsContent>
-
-        <TabsContent value="signup" className="mt-4">
-          <form onSubmit={(e) => void handleSignUp(e)} className="space-y-3.5">
-            <div className="space-y-1.5">
-              <Label htmlFor="chk-signup-email">Email</Label>
-              <Input
-                id="chk-signup-email"
-                type="email"
-                value={authEmail}
-                onChange={(e) => setAuthEmail(e.target.value)}
-                placeholder="you@example.com"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="chk-signup-password">Password (min 6 characters)</Label>
-              <Input
-                id="chk-signup-password"
-                type="password"
-                value={authPassword}
-                onChange={(e) => setAuthPassword(e.target.value)}
-                placeholder="Create a password"
-              />
-            </div>
-            <Button
-              type="submit"
-              disabled={authBusy}
-              className="w-full rounded-full bg-[#FF6538] text-white hover:bg-[#FF8A54]"
-            >
-              {authBusy ? "Creating account..." : "Create Account & Continue"}
-            </Button>
-          </form>
-        </TabsContent>
-      </Tabs>
-    </div>
-  );
-}
-
 function CheckoutPage() {
   const { data: products } = useSuspenseQuery(productsQueryOptions);
   const { items, remove } = useCart();
-  const { user, loading: authLoading } = useAuth();
+  const { user } = useAuth();
 
   const [form, setForm] = useState<CheckoutFormState>({
     fullName: "",
@@ -469,10 +271,6 @@ function CheckoutPage() {
 
   async function handleRazorpayCheckout(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!user) {
-      toast.error("Please sign in or create an account to place your order.");
-      return;
-    }
     if (lines.length === 0) {
       toast.error("Your bag is empty.");
       return;
@@ -496,12 +294,7 @@ function CheckoutPage() {
       }
 
       const { data: sessionData } = await supabase.auth.getSession();
-      const accessToken = sessionData.session?.access_token;
-      if (!accessToken) {
-        setSubmitting(false);
-        toast.error("Your session expired. Please sign in again.");
-        return;
-      }
+      const accessToken = sessionData.session?.access_token ?? null;
 
       const orderData = await createRazorpayOrderFn({
         data: {
@@ -526,7 +319,14 @@ function CheckoutPage() {
         },
         theme: { color: "#080D19" },
         handler: (response: RazorpaySuccessResponse) => {
-          void verifyRazorpayPaymentFn({ data: { accessToken, ...response } })
+          void verifyRazorpayPaymentFn({
+            data: {
+              accessToken,
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_signature: response.razorpay_signature,
+            },
+          })
             .then((result) => {
               setSubmitting(false);
               if (!result.verified) {
@@ -570,22 +370,28 @@ function CheckoutPage() {
 
   if (confirmedOrderNumber) {
     return (
-      <main className="mx-auto w-full max-w-[680px] px-5 py-16 text-center">
-        <div className="rounded-3xl border border-border bg-white p-10 shadow-sm">
+      <main className="mx-auto w-full max-w-[680px] px-4 py-12 text-center sm:px-6 sm:py-16">
+        <div className="rounded-3xl border border-border bg-white p-7 shadow-sm sm:p-10">
           <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
             <CheckCircle2 className="h-8 w-8" />
           </div>
           <p className="eyebrow">AMBLAZE / PAYMENT VERIFIED</p>
-          <h1 className="text-3xl font-bold text-[#080D19]">Order Placed!</h1>
+          <h1 className="text-2xl font-bold text-[#080D19] sm:text-3xl">Order Placed!</h1>
           <p className="mt-2 text-sm text-muted-foreground">
             Your payment has been captured and verified via Razorpay. Order reference:{" "}
             <strong className="text-[#080D19]">{confirmedOrderNumber}</strong>
           </p>
-          <div className="mt-7 flex flex-wrap justify-center gap-3">
-            <Button asChild className="rounded-full bg-[#080D19] px-6 text-white">
-              <Link to="/account/orders">View Your Orders</Link>
-            </Button>
-            <Button asChild variant="outline" className="rounded-full px-6">
+          <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
+            {user ? (
+              <Button asChild className="h-11 rounded-full bg-[#080D19] px-6 text-white">
+                <Link to="/account/orders">View Your Orders</Link>
+              </Button>
+            ) : (
+              <Button asChild className="h-11 rounded-full bg-[#080D19] px-6 text-white">
+                <Link to="/track-order">Track Your Order</Link>
+              </Button>
+            )}
+            <Button asChild variant="outline" className="h-11 rounded-full px-6">
               <Link to="/shop/{-$category}" params={{}} search={{ q: "", sort: "featured" }}>
                 Continue Shopping
               </Link>
@@ -597,41 +403,45 @@ function CheckoutPage() {
   }
 
   return (
-    <main className="mx-auto w-full max-w-[1320px] px-5 py-10 md:py-14">
-      <div className="mb-8 flex flex-wrap items-end justify-between gap-4 border-b border-border pb-6">
+    <main className="mx-auto w-full max-w-[1320px] px-4 py-8 sm:px-6 md:py-14">
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-border pb-5 sm:mb-8 sm:pb-6">
         <div>
           <p className="eyebrow">AMBLAZE / SECURE CHECKOUT</p>
-          <h1 className="text-3xl font-bold text-[#080D19] md:text-4xl">Delivery &amp; Payment</h1>
+          <h1 className="text-2xl font-bold text-[#080D19] sm:text-3xl md:text-4xl">
+            Delivery &amp; Payment
+          </h1>
         </div>
-        <Link to="/cart" className="text-link">
+        <Link to="/cart" className="text-link min-h-[44px] inline-flex items-center">
           <ArrowLeft className="h-4 w-4" /> Back to bag
         </Link>
       </div>
 
-      {authLoading ? (
-        <div className="py-16 text-center text-sm text-muted-foreground">Checking account...</div>
-      ) : !user ? (
-        <CheckoutAuthGate />
-      ) : lines.length === 0 ? (
-        <div className="rounded-2xl border border-border bg-white p-10 text-center">
-          <h2 className="text-xl font-semibold text-[#080D19]">Nothing to check out yet</h2>
+      {lines.length === 0 ? (
+        <div className="rounded-2xl border border-border bg-white p-8 text-center sm:p-10">
+          <h2 className="text-lg font-semibold text-[#080D19] sm:text-xl">Nothing to check out yet</h2>
           <p className="mt-2 text-sm text-muted-foreground">Add products to your bag first.</p>
-          <Button asChild className="mt-6 rounded-full bg-[#FF6538] text-white hover:bg-[#FF8A54]">
+          <Button asChild className="mt-6 h-11 rounded-full bg-[#FF6538] px-6 text-white hover:bg-[#FF8A54]">
             <Link to="/shop/{-$category}" params={{}} search={{ q: "", sort: "featured" }}>
               Continue Browsing
             </Link>
           </Button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-8">
           <form
             onSubmit={(event) => void handleRazorpayCheckout(event)}
             noValidate
-            className="space-y-5 rounded-2xl border border-border bg-white p-6 lg:col-span-7"
+            className="space-y-5 rounded-2xl border border-border bg-white p-5 sm:p-6 lg:col-span-7"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-lg font-bold text-[#080D19]">Shipping Address</h2>
-              <span className="text-xs text-muted-foreground">Signed in as {user.email}</span>
+              <h2 className="text-base font-bold text-[#080D19] sm:text-lg">Shipping Address</h2>
+              {user ? (
+                <span className="text-xs text-muted-foreground">Signed in as {user.email}</span>
+              ) : (
+                <Link to="/account" className="text-xs font-semibold text-[#245FFF] hover:underline">
+                  Have an account? Sign in
+                </Link>
+              )}
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -639,6 +449,7 @@ function CheckoutPage() {
                 <Label htmlFor="checkout-name">Full Name *</Label>
                 <Input
                   id="checkout-name"
+                  className="h-11"
                   value={form.fullName}
                   onChange={(e) => updateField("fullName", e.target.value)}
                   placeholder="Your full name"
@@ -652,6 +463,7 @@ function CheckoutPage() {
                 <Input
                   id="checkout-email"
                   type="email"
+                  className="h-11"
                   value={form.email}
                   onChange={(e) => updateField("email", e.target.value)}
                   placeholder="you@example.com"
@@ -665,6 +477,7 @@ function CheckoutPage() {
                 <Input
                   id="checkout-phone"
                   type="tel"
+                  className="h-11"
                   value={form.phone}
                   onChange={(e) => updateField("phone", e.target.value)}
                   placeholder="+91 98765 43210"
@@ -677,6 +490,7 @@ function CheckoutPage() {
                 <Label htmlFor="checkout-street">Street Address *</Label>
                 <Input
                   id="checkout-street"
+                  className="h-11"
                   value={form.streetAddress}
                   onChange={(e) => updateField("streetAddress", e.target.value)}
                   placeholder="House/Flat no., Street, Locality"
@@ -691,6 +505,7 @@ function CheckoutPage() {
                 <Label htmlFor="checkout-city">City *</Label>
                 <Input
                   id="checkout-city"
+                  className="h-11"
                   value={form.city}
                   onChange={(e) => updateField("city", e.target.value)}
                   placeholder="City"
@@ -703,6 +518,7 @@ function CheckoutPage() {
                 <Label htmlFor="checkout-state">State *</Label>
                 <Input
                   id="checkout-state"
+                  className="h-11"
                   value={form.state}
                   onChange={(e) => updateField("state", e.target.value)}
                   placeholder="State"
@@ -715,6 +531,7 @@ function CheckoutPage() {
                 <Label htmlFor="checkout-pin">6-Digit PIN Code *</Label>
                 <Input
                   id="checkout-pin"
+                  className="h-11"
                   inputMode="numeric"
                   maxLength={6}
                   value={form.pinCode}
@@ -737,7 +554,7 @@ function CheckoutPage() {
               </div>
             </div>
 
-            <div className="flex items-start gap-2.5 rounded-xl bg-[#f5f7fc] p-4 text-xs text-muted-foreground">
+            <div className="flex items-start gap-2.5 rounded-xl bg-[#f5f7fc] p-4 text-xs leading-relaxed text-muted-foreground">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#245FFF]" />
               <span>
                 Secured by <strong>Razorpay</strong> — pay via UPI, Google Pay, PhonePe,
@@ -750,7 +567,7 @@ function CheckoutPage() {
               type="submit"
               size="lg"
               disabled={submitting}
-              className="h-12 w-full rounded-full bg-[#FF6538] font-semibold text-white hover:bg-[#FF8A54]"
+              className="h-12 w-full rounded-full bg-[#FF6538] text-sm font-semibold text-white hover:bg-[#FF8A54] sm:text-base"
             >
               <Lock className="h-4 w-4" />{" "}
               {submitting ? "Opening Razorpay..." : `Pay ${formatPrice(grandTotal)} with Razorpay`}
@@ -758,16 +575,16 @@ function CheckoutPage() {
           </form>
 
           <aside className="lg:col-span-5">
-            <div className="space-y-5 rounded-2xl border border-border bg-white p-6">
-              <h2 className="text-lg font-bold text-[#080D19]">Order Summary</h2>
+            <div className="space-y-5 rounded-2xl border border-border bg-white p-5 sm:p-6">
+              <h2 className="text-base font-bold text-[#080D19] sm:text-lg">Order Summary</h2>
               <div className="divide-y divide-border">
                 {lines.map(({ product, quantity }) => (
                   <div key={product.id} className="flex items-start justify-between gap-3 py-3 text-sm">
-                    <div>
+                    <div className="min-w-0">
                       <p className="font-medium text-[#080D19]">{product.name}</p>
                       <p className="text-xs text-muted-foreground">Qty: {quantity}</p>
                     </div>
-                    <span className="font-semibold text-[#080D19]">
+                    <span className="shrink-0 font-semibold text-[#080D19]">
                       {formatPrice(product.price_inr * quantity)}
                     </span>
                   </div>
@@ -781,12 +598,13 @@ function CheckoutPage() {
                 <div className="flex gap-2">
                   <Input
                     id="chk-coupon"
+                    className="h-11"
                     value={couponInput}
                     onChange={(e) => setCouponInput(e.target.value)}
                     placeholder="e.g. AMBLAZE10"
                     disabled={checkingCoupon}
                   />
-                  <Button type="submit" variant="outline" disabled={checkingCoupon}>
+                  <Button type="submit" variant="outline" className="h-11 px-5" disabled={checkingCoupon}>
                     {checkingCoupon ? "..." : "Apply"}
                   </Button>
                 </div>
@@ -795,7 +613,12 @@ function CheckoutPage() {
                     <span className="inline-flex items-center gap-1.5">
                       <Tag className="h-3.5 w-3.5" /> {appliedCoupon.code} applied
                     </span>
-                    <button type="button" onClick={removeCoupon} aria-label="Remove coupon">
+                    <button
+                      type="button"
+                      onClick={removeCoupon}
+                      aria-label="Remove coupon"
+                      className="p-1"
+                    >
                       <X className="h-3.5 w-3.5" />
                     </button>
                   </div>
