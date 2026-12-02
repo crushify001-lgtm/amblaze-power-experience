@@ -28,3 +28,5 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+Razorpay checkout uses client-safe `*.functions.ts` RPC wrappers, shared `*.server.ts` helpers, and a signed `/api/public/*` webhook; this keeps provider credentials server-side and makes payment confirmation reusable.

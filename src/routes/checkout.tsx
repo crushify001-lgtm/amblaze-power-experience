@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 import { ArrowLeft, CheckCircle2, Lock, ShieldCheck, Tag, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -10,6 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
 import { formatPrice, productsQueryOptions } from "@/lib/catalog";
+import { confirmRazorpayPayment, createRazorpayOrder } from "@/lib/razorpay.functions";
 import { useAuth, useCart } from "@/components/storefront/app-context";
 
 const COUPON_STORAGE_KEY = "amblaze.coupon.v1";
@@ -22,16 +24,14 @@ export const Route = createFileRoute("/checkout")({
     meta: [
       { title: "Checkout | AMBLAZE" },
       { name: "description", content: "Complete your AMBLAZE order securely with Razorpay UPI, Cards, and Netbanking." },
+      { property: "og:title", content: "Checkout | AMBLAZE" },
+      { property: "og:description", content: "Complete your AMBLAZE order securely with Razorpay." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
     ],
   }),
   component: CheckoutPage,
 });
-
-interface RazorpaySuccessResponse {
-  razorpay_payment_id: string;
-  razorpay_order_id: string;
-  razorpay_signature: string;
-}
 
 interface RazorpayOptions {
   key: string;
@@ -42,13 +42,21 @@ interface RazorpayOptions {
   order_id: string;
   prefill: { name: string; email: string; contact: string };
   theme: { color: string };
-  handler: (response: RazorpaySuccessResponse) => void;
+  handler: () => void;
   modal?: { ondismiss?: () => void };
+}
+
+interface RazorpayInstance {
+  open: () => void;
+  on: (
+    event: "payment.failed",
+    callback: (response: { error?: { description?: string } }) => void,
+  ) => void;
 }
 
 declare global {
   interface Window {
-    Razorpay?: new (options: RazorpayOptions) => { open: () => void };
+    Razorpay?: new (options: RazorpayOptions) => RazorpayInstance;
   }
 }
 
@@ -88,6 +96,8 @@ function CheckoutPage() {
   const { data: products } = useSuspenseQuery(productsQueryOptions);
   const { items, remove } = useCart();
   const { user } = useAuth();
+  const createRazorpayOrderFn = useServerFn(createRazorpayOrder);
+  const confirmRazorpayPaymentFn = useServerFn(confirmRazorpayPayment);
 
   const [form, setForm] = useState<CheckoutFormState>({
     fullName: "",
@@ -283,82 +293,87 @@ function CheckoutPage() {
       return;
     }
 
-    // 2. Create server-side Razorpay Order via Edge Function
-    const { data: orderData, error: fnError } = await supabase.functions.invoke<{
-      orderId: string;
-      orderNumber: string;
-      razorpayOrderId: string;
-      amountPaise: number;
-      currency: string;
-      keyId: string;
-      error?: string;
-    }>("create-razorpay-order", {
-      body: {
-        items: lines.map((l) => ({ slug: l.product.slug, quantity: l.quantity })),
-        couponCode: appliedCoupon?.code ?? null,
-        customer: form,
-        userId: user?.id ?? null,
-      },
-    });
+    try {
+      const orderData = await createRazorpayOrderFn({
+        data: {
+          items: lines.map((line) => ({ slug: line.product.slug, quantity: line.quantity })),
+          couponCode: appliedCoupon?.code ?? null,
+          customer: form,
+        },
+      });
 
-    if (fnError || !orderData || !orderData.razorpayOrderId || !orderData.keyId) {
-      setSubmitting(false);
-      toast.error(
-        orderData?.error ??
-          fnError?.message ??
-          "Could not initialize Razorpay order. Ensure Edge Function & Razorpay keys are configured.",
-      );
-      return;
-    }
+      let confirmationStarted = false;
+      const checkPayment = async () => {
+        if (confirmationStarted) return;
+        confirmationStarted = true;
 
-    // 3. Open Razorpay Checkout modal (UPI, Cards, Netbanking)
-    const rzp = new window.Razorpay({
-      key: orderData.keyId,
-      amount: orderData.amountPaise,
-      currency: orderData.currency,
-      name: "AMBLAZE",
-      description: `Order ${orderData.orderNumber}`,
-      order_id: orderData.razorpayOrderId,
-      prefill: {
-        name: form.fullName.trim(),
-        email: form.email.trim(),
-        contact: form.phone.trim(),
-      },
-      theme: { color: "#080D19" },
-      handler: (response: RazorpaySuccessResponse) => {
-        // 4. Verify cryptographic signature server-side before marking paid
-        void supabase.functions
-          .invoke<{ verified?: boolean; error?: string }>("razorpay-webhook", {
-            body: response,
-          })
-          .then(({ data: verifyData, error: verifyErr }) => {
-            setSubmitting(false);
-            if (verifyErr || !verifyData?.verified) {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            const result = await confirmRazorpayPaymentFn({ data: { orderId: orderData.orderId } });
+            if (result.status === "paid") {
+              for (const line of lines) remove(line.product.slug);
+              window.sessionStorage.removeItem(COUPON_STORAGE_KEY);
+              setConfirmedOrderNumber(result.orderNumber ?? orderData.orderNumber);
+              setSubmitting(false);
+              toast.success(`Payment verified! Order ${result.orderNumber ?? orderData.orderNumber} confirmed.`);
+              return;
+            }
+            if (result.status === "not_found") break;
+          } catch (error) {
+            if (attempt === 2) {
+              setSubmitting(false);
               toast.error(
-                verifyData?.error ??
-                  "Payment received but verification is pending. Check Your Orders shortly.",
+                error instanceof Error
+                  ? error.message
+                  : "We could not confirm the payment yet. Your bag is still saved.",
               );
               return;
             }
-            for (const line of lines) {
-              remove(line.product.slug);
-            }
-            if (typeof window !== "undefined") {
-              window.sessionStorage.removeItem(COUPON_STORAGE_KEY);
-            }
-            setConfirmedOrderNumber(orderData.orderNumber);
-            toast.success(`Payment verified! Order ${orderData.orderNumber} confirmed.`);
-          });
-      },
-      modal: {
-        ondismiss: () => {
-          setSubmitting(false);
-          toast.message("Payment cancelled. Your bag is still saved.");
-        },
-      },
-    });
+          }
 
-    rzp.open();
+          if (attempt < 2) await new Promise((resolve) => window.setTimeout(resolve, 1200));
+        }
+
+        setSubmitting(false);
+        toast.message("Payment is not confirmed yet. Your bag is still saved.");
+      };
+
+      if (!window.Razorpay) {
+        setSubmitting(false);
+        toast.error("Razorpay Checkout could not start. Please retry.");
+        return;
+      }
+
+      const razorpay = new window.Razorpay({
+        key: orderData.keyId,
+        amount: orderData.amountPaise,
+        currency: orderData.currency,
+        name: "AMBLAZE",
+        description: `Order ${orderData.orderNumber}`,
+        order_id: orderData.razorpayOrderId,
+        prefill: {
+          name: form.fullName.trim(),
+          email: form.email.trim(),
+          contact: form.phone.trim(),
+        },
+        theme: { color: "#080D19" },
+        handler: () => void checkPayment(),
+        modal: { ondismiss: () => void checkPayment() },
+      });
+
+      razorpay.on("payment.failed", (response) => {
+        setSubmitting(false);
+        toast.error(response.error?.description ?? "Payment was not completed. Your bag is saved.");
+      });
+      razorpay.open();
+    } catch (error) {
+      setSubmitting(false);
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "We could not start Razorpay Checkout. Please try again.",
+      );
+    }
   }
 
   if (confirmedOrderNumber) {
@@ -527,7 +542,7 @@ function CheckoutPage() {
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#245FFF]" />
               <span>
                 Secured by <strong>Razorpay</strong> — pay via UPI, Credit/Debit Cards, or
-                Netbanking. Orders are confirmed only after server-side signature verification.
+                Netbanking. Orders are confirmed only after Razorpay verifies the payment.
               </span>
             </div>
 
