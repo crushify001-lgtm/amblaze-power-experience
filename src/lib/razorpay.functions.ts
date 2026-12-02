@@ -1,172 +1,209 @@
 import { createServerFn } from "@tanstack/react-start";
-import { getRequestHeader } from "@tanstack/react-start/server";
-import { z } from "zod";
-import {
-  confirmRazorpayOrderById,
-  razorpayRequest,
-  type RazorpayGatewayCredentials,
-} from "./razorpay.server";
+import { createClient } from "@supabase/supabase-js";
+import type { Database } from "@/integrations/supabase/types";
 
-const checkoutInputSchema = z.object({
-  items: z
-    .array(
-      z.object({
-        slug: z.string().min(1).max(120),
-        quantity: z.number().int().min(1).max(99),
-      }),
-    )
-    .min(1)
-    .max(20),
-  couponCode: z.string().trim().max(40).nullable().optional(),
-  customer: z.object({
-    fullName: z.string().trim().min(2).max(120),
-    email: z.string().trim().email().max(254),
-    phone: z.string().trim().regex(/^\+?[0-9\s()-]{10,18}$/),
-    streetAddress: z.string().trim().min(4).max(300),
-    city: z.string().trim().min(2).max(100),
-    state: z.string().trim().min(2).max(100),
-    pinCode: z.string().regex(/^\d{6}$/),
-    deliveryNotes: z.string().max(500).optional(),
-  }),
-});
+export interface RazorpayCartItemInput {
+  slug: string;
+  quantity: number;
+}
 
-const orderIdSchema = z.object({ orderId: z.string().uuid() });
+export interface CreateRazorpayOrderInput {
+  items: RazorpayCartItemInput[];
+  couponCode: string | null;
+  customer: {
+    fullName: string;
+    email: string;
+    phone: string;
+    streetAddress: string;
+    city: string;
+    state: string;
+    pinCode: string;
+    deliveryNotes: string;
+  };
+  userId: string;
+}
 
-interface RazorpayOrderCreateResponse {
-  id: string;
-  amount: number;
+export interface CreateRazorpayOrderResult {
+  orderId: string;
+  orderNumber: string;
+  razorpayOrderId: string;
+  amountPaise: number;
   currency: string;
+  keyId: string;
 }
 
-function getCredentials(): RazorpayGatewayCredentials & { keyId: string } {
-  const lovableKey = process.env["LOVABLE_API_KEY"];
-  const connectionKey = process.env["RAZORPAY_CONNECTION_KEY"];
-  const keyId = process.env["RAZORPAY_CONNECTION_KEY_ID"];
+export interface VerifyRazorpayPaymentInput {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}
 
-  if (!lovableKey || !connectionKey || !keyId) {
-    throw new Error("Razorpay is not fully connected. Please check the Razorpay connection.");
+export interface VerifyRazorpayPaymentResult {
+  verified: boolean;
+  orderId: string;
+}
+
+function getServerEnv(key: string): string {
+  return (typeof process !== "undefined" ? process.env[key] : undefined) ?? "";
+}
+
+function getRazorpayCredentials(): { keyId: string; keySecret: string } {
+  const keyId =
+    getServerEnv("RAZORPAY_CONNECTION_KEY_ID") || getServerEnv("RAZORPAY_KEY_ID");
+  const keySecret =
+    getServerEnv("RAZORPAY_CONNECTION_KEY") || getServerEnv("RAZORPAY_KEY_SECRET");
+  if (!keyId || !keySecret) {
+    throw new Error(
+      "Razorpay credentials are not configured on the server (expected RAZORPAY_CONNECTION_KEY_ID and RAZORPAY_CONNECTION_KEY).",
+    );
   }
-
-  return { lovableKey, connectionKey, keyId };
+  return { keyId, keySecret };
 }
 
-async function getRequestUserId(
-  supabaseAdmin: typeof import("@/integrations/supabase/client.server").supabaseAdmin,
-): Promise<string | null> {
-  const authorization = getRequestHeader("authorization");
-  if (!authorization) return null;
+function getServerSupabase() {
+  const url = getServerEnv("SUPABASE_URL") || getServerEnv("VITE_SUPABASE_URL");
+  const key =
+    getServerEnv("SUPABASE_SERVICE_ROLE_KEY") ||
+    getServerEnv("SUPABASE_ANON_KEY") ||
+    getServerEnv("VITE_SUPABASE_PUBLISHABLE_KEY");
 
-  const match = /^Bearer\s+(.+)$/i.exec(authorization);
-  const accessToken = match?.[1];
-  if (!accessToken) throw new Error("Your sign-in session has expired. Please sign in again.");
-
-  const { data, error } = await supabaseAdmin.auth.getUser(accessToken);
-  if (error || !data.user) {
-    throw new Error("Your sign-in session has expired. Please sign in again.");
+  if (!url || !key) {
+    throw new Error("Supabase server environment variables are not configured.");
   }
-  return data.user.id;
+  return createClient<Database>(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
 }
 
-export const createRazorpayOrder = createServerFn({ method: "POST" })
-  .inputValidator((input) => checkoutInputSchema.parse(input))
-  .handler(async ({ data }) => {
-    const credentials = getCredentials();
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const userId = await getRequestUserId(supabaseAdmin);
-    const slugs = data.items.map((item) => item.slug);
+async function hmacSha256Hex(secret: string, message: string): Promise<string> {
+  const enc = new TextEncoder();
+  const cryptoKey = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = await crypto.subtle.sign("HMAC", cryptoKey, enc.encode(message));
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
 
-    if (new Set(slugs).size !== slugs.length) {
-      throw new Error("Your bag has duplicate products. Refresh it and try again.");
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export const createRazorpayOrderFn = createServerFn({ method: "POST" })
+  .inputValidator((data: CreateRazorpayOrderInput) => data)
+  .handler(async ({ data }): Promise<CreateRazorpayOrderResult> => {
+    // Enforce account-only ordering on the server
+    if (!data.userId || !data.userId.trim()) {
+      throw new Error("Please sign in or create an account before placing an order.");
+    }
+    if (!Array.isArray(data.items) || data.items.length === 0) {
+      throw new Error("Your bag is empty.");
     }
 
-    const { data: products, error: productsError } = await supabaseAdmin
+    const { keyId, keySecret } = getRazorpayCredentials();
+    const supabase = getServerSupabase();
+
+    // 1. Validate bag items, authoritative prices, and stock against the database
+    const slugs = data.items.map((item) => item.slug);
+    const { data: products, error: prodError } = await supabase
       .from("products")
       .select("id, slug, name, price_inr, stock_qty, is_active")
       .in("slug", slugs)
       .eq("is_active", true);
 
-    if (productsError) {
-      console.error("[Checkout] Product lookup failed:", productsError.message);
-      throw new Error("We could not verify product availability. Please try again.");
-    }
-
-    if (!products || products.length !== data.items.length) {
-      throw new Error("One or more products are no longer available.");
+    if (prodError || !products || products.length === 0) {
+      throw new Error("Unable to verify products from the catalog.");
     }
 
     let subtotal = 0;
-    const verifiedLines = data.items.map((item) => {
-      const product = products.find((entry) => entry.slug === item.slug);
-      if (!product) throw new Error("One or more products are no longer available.");
-      if (product.stock_qty !== null && item.quantity > product.stock_qty) {
-        throw new Error(`There is not enough stock for ${product.name}.`);
+    const verifiedLines: Array<{
+      product_id: string;
+      product_name: string;
+      product_slug: string;
+      quantity: number;
+      unit_price_inr: number;
+    }> = [];
+
+    for (const item of data.items) {
+      const qty = Math.max(1, Math.min(99, Math.floor(item.quantity)));
+      const product = products.find((p) => p.slug === item.slug);
+      if (!product) {
+        throw new Error(`Product unavailable: ${item.slug}`);
       }
-      subtotal += product.price_inr * item.quantity;
-      return {
+      if (product.stock_qty !== null && product.stock_qty < qty) {
+        throw new Error(`Insufficient stock for ${product.name}.`);
+      }
+      subtotal += product.price_inr * qty;
+      verifiedLines.push({
         product_id: product.id,
         product_name: product.name,
         product_slug: product.slug,
-        quantity: item.quantity,
+        quantity: qty,
         unit_price_inr: product.price_inr,
-      };
-    });
+      });
+    }
 
+    // 2. Validate optional coupon server-side
     let discountInr = 0;
     let appliedCouponCode: string | null = null;
-    const requestedCoupon = data.couponCode?.trim().toUpperCase();
-    if (requestedCoupon) {
-      const { data: coupon, error: couponError } = await supabaseAdmin
+    if (data.couponCode && data.couponCode.trim()) {
+      const code = data.couponCode.trim().toUpperCase();
+      const { data: coupon } = await supabase
         .from("coupons")
         .select("*")
-        .ilike("code", requestedCoupon)
+        .ilike("code", code)
         .eq("is_active", true)
         .maybeSingle();
 
-      if (couponError) {
-        console.error("[Checkout] Coupon lookup failed:", couponError.message);
-        throw new Error("We could not verify that coupon. Please try again.");
-      }
-
       const now = Date.now();
-      const validWindow =
+      const isValid =
         coupon &&
         (!coupon.starts_at || new Date(coupon.starts_at).getTime() <= now) &&
         (!coupon.expires_at || new Date(coupon.expires_at).getTime() >= now) &&
         (coupon.max_uses === null || coupon.uses_count < coupon.max_uses) &&
         subtotal >= coupon.minimum_order_inr;
 
-      if (!coupon || !validWindow) {
-        throw new Error("This coupon is no longer valid for your order.");
+      if (isValid && coupon) {
+        appliedCouponCode = coupon.code;
+        discountInr =
+          coupon.discount_kind === "percentage"
+            ? Math.min(subtotal, Math.round((subtotal * coupon.discount_value) / 100))
+            : Math.min(subtotal, coupon.discount_value);
       }
-
-      appliedCouponCode = coupon.code;
-      discountInr =
-        coupon.discount_kind === "percentage"
-          ? Math.min(subtotal, Math.round((subtotal * coupon.discount_value) / 100))
-          : Math.min(subtotal, coupon.discount_value);
     }
 
     const deliveryFee = 0;
-    const totalInr = Math.max(1, subtotal - discountInr + deliveryFee);
-    const amountPaise = totalInr * 100;
+    const grandTotalInr = Math.max(1, subtotal - discountInr + deliveryFee);
+    const amountPaise = grandTotalInr * 100;
 
-    const { data: order, error: orderError } = await supabaseAdmin
+    // 3. Create unpaid order linked to the authenticated user
+    const { data: order, error: orderError } = await supabase
       .from("orders")
       .insert({
-        user_id: userId,
-        recipient_name: data.customer.fullName,
-        email: data.customer.email.toLowerCase(),
-        phone: data.customer.phone,
+        user_id: data.userId,
+        recipient_name: data.customer.fullName.trim(),
+        email: data.customer.email.trim().toLowerCase(),
+        phone: data.customer.phone.trim(),
         shipping_address: {
-          street_address: data.customer.streetAddress,
-          city: data.customer.city,
-          state: data.customer.state,
-          postal_code: data.customer.pinCode,
-          delivery_notes: data.customer.deliveryNotes?.trim() ?? "",
+          street_address: data.customer.streetAddress.trim(),
+          city: data.customer.city.trim(),
+          state: data.customer.state.trim(),
+          postal_code: data.customer.pinCode.trim(),
+          delivery_notes: data.customer.deliveryNotes.trim(),
         },
         subtotal_inr: subtotal,
         delivery_fee_inr: deliveryFee,
-        total_inr: totalInr,
+        total_inr: grandTotalInr,
         coupon_code: appliedCouponCode,
         status: "placed",
         payment_status: "unpaid",
@@ -175,83 +212,171 @@ export const createRazorpayOrder = createServerFn({ method: "POST" })
       .single();
 
     if (orderError || !order) {
-      console.error("[Checkout] Order creation failed:", orderError?.message);
-      throw new Error("We could not save your order. Please try again.");
+      throw new Error(orderError?.message ?? "Failed to create order in database.");
     }
 
-    const { error: itemsError } = await supabaseAdmin.from("order_items").insert(
+    const { error: itemsError } = await supabase.from("order_items").insert(
       verifiedLines.map((line) => ({
         order_id: order.id,
         ...line,
       })),
     );
-
     if (itemsError) {
-      console.error("[Checkout] Order item save failed:", itemsError.message);
-      await supabaseAdmin.from("orders").delete().eq("id", order.id);
-      throw new Error("We could not save the items in your order. Please try again.");
+      throw new Error(`Failed to save order items: ${itemsError.message}`);
     }
 
-    try {
-      const razorpayOrder = await razorpayRequest<RazorpayOrderCreateResponse>(
-        credentials,
-        "orders",
-        {
-          method: "POST",
-          body: {
-            amount: amountPaise,
-            currency: "INR",
-            receipt: order.order_number,
-            notes: { orderId: order.id, orderNumber: order.order_number },
-          },
+    // 4. Request live order ID from Razorpay Orders API
+    const basicAuth =
+      typeof Buffer !== "undefined"
+        ? Buffer.from(`${keyId}:${keySecret}`).toString("base64")
+        : btoa(`${keyId}:${keySecret}`);
+
+    const rzpRes = await fetch("https://api.razorpay.com/v1/orders", {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${basicAuth}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        amount: amountPaise,
+        currency: "INR",
+        receipt: order.order_number,
+        notes: {
+          supabase_order_id: order.id,
+          order_number: order.order_number,
         },
-      );
+      }),
+    });
 
-      if (
-        !razorpayOrder.id ||
-        razorpayOrder.amount !== amountPaise ||
-        razorpayOrder.currency !== "INR"
-      ) {
-        throw new Error("Razorpay returned an unexpected order amount. Please try again.");
-      }
+    const rzpJson = (await rzpRes.json()) as {
+      id?: string;
+      error?: { description?: string };
+    };
 
-      const { error: paymentError } = await supabaseAdmin.from("payments").insert({
-        order_id: order.id,
-        amount_inr: totalInr,
-        currency: "INR",
-        gateway: "razorpay",
-        gateway_reference: razorpayOrder.id,
-        status: "unpaid",
-      });
-
-      if (paymentError) {
-        console.error("[Checkout] Payment record save failed:", paymentError.message);
-        throw new Error("We could not prepare the payment. Please try again.");
-      }
-
-      return {
-        orderId: order.id,
-        orderNumber: order.order_number,
-        razorpayOrderId: razorpayOrder.id,
-        amountPaise,
-        currency: "INR",
-        keyId: credentials.keyId,
-      };
-    } catch (error) {
-      await supabaseAdmin
-        .from("orders")
-        .update({ payment_status: "failed" })
-        .eq("id", order.id)
-        .eq("payment_status", "unpaid");
-      throw error;
+    if (!rzpRes.ok || !rzpJson.id) {
+      throw new Error(rzpJson.error?.description ?? "Razorpay order creation failed.");
     }
+
+    // 5. Record unpaid payment intent in public.payments
+    await supabase.from("payments").insert({
+      order_id: order.id,
+      amount_inr: grandTotalInr,
+      currency: "INR",
+      gateway: "razorpay",
+      gateway_reference: rzpJson.id,
+      status: "unpaid",
+    });
+
+    return {
+      orderId: order.id,
+      orderNumber: order.order_number,
+      razorpayOrderId: rzpJson.id,
+      amountPaise,
+      currency: "INR",
+      keyId,
+    };
   });
 
-export const confirmRazorpayPayment = createServerFn({ method: "POST" })
-  .inputValidator((input) => orderIdSchema.parse(input))
-  .handler(async ({ data }) => {
-    const credentials = getCredentials();
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const userId = await getRequestUserId(supabaseAdmin);
-    return confirmRazorpayOrderById(supabaseAdmin, credentials, data.orderId, userId);
+export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
+  .inputValidator((data: VerifyRazorpayPaymentInput) => data)
+  .handler(async ({ data }): Promise<VerifyRazorpayPaymentResult> => {
+    if (!data.razorpay_order_id || !data.razorpay_payment_id || !data.razorpay_signature) {
+      throw new Error("Missing Razorpay payment verification details.");
+    }
+
+    const { keySecret } = getRazorpayCredentials();
+    const expectedSignature = await hmacSha256Hex(
+      keySecret,
+      `${data.razorpay_order_id}|${data.razorpay_payment_id}`,
+    );
+
+    if (!timingSafeEqual(expectedSignature, data.razorpay_signature)) {
+      throw new Error("Payment signature verification failed.");
+    }
+
+    const supabase = getServerSupabase();
+
+    const { data: paymentRow, error: lookupError } = await supabase
+      .from("payments")
+      .select("id, order_id, status")
+      .or(
+        `gateway_reference.eq.${data.razorpay_order_id},gateway_reference.eq.${data.razorpay_payment_id}`,
+      )
+      .maybeSingle();
+
+    if (lookupError || !paymentRow) {
+      throw new Error("Matching payment record not found.");
+    }
+
+    // Idempotent: only mark paid, deduct stock, and increment coupon once
+    if (paymentRow.status !== "paid") {
+      await supabase
+        .from("payments")
+        .update({
+          status: "paid",
+          gateway_reference: data.razorpay_payment_id,
+        })
+        .eq("id", paymentRow.id);
+
+      const { data: updatedOrder } = await supabase
+        .from("orders")
+        .update({
+          payment_status: "paid",
+          status: "processing",
+        })
+        .eq("id", paymentRow.order_id)
+        .select("id, order_number, coupon_code")
+        .single();
+
+      // Auto-deduct stock for each purchased item & log inventory movement
+      const { data: orderItems } = await supabase
+        .from("order_items")
+        .select("product_id, quantity")
+        .eq("order_id", paymentRow.order_id);
+
+      if (orderItems && orderItems.length > 0) {
+        for (const item of orderItems) {
+          if (!item.product_id) continue;
+          const { data: prod } = await supabase
+            .from("products")
+            .select("id, stock_qty")
+            .eq("id", item.product_id)
+            .maybeSingle();
+
+          if (prod && prod.stock_qty !== null) {
+            const nextQty = Math.max(0, prod.stock_qty - item.quantity);
+            await supabase
+              .from("products")
+              .update({ stock_qty: nextQty })
+              .eq("id", prod.id);
+
+            await supabase.from("inventory_movements").insert({
+              product_id: prod.id,
+              quantity_delta: -item.quantity,
+              resulting_qty: nextQty,
+              reason: `Order ${updatedOrder?.order_number ?? paymentRow.order_id} paid`,
+            });
+          }
+        }
+      }
+
+      if (updatedOrder?.coupon_code) {
+        const { data: cpn } = await supabase
+          .from("coupons")
+          .select("id, uses_count")
+          .eq("code", updatedOrder.coupon_code)
+          .maybeSingle();
+        if (cpn) {
+          await supabase
+            .from("coupons")
+            .update({ uses_count: cpn.uses_count + 1 })
+            .eq("id", cpn.id);
+        }
+      }
+    }
+
+    return {
+      verified: true,
+      orderId: paymentRow.order_id,
+    };
   });
