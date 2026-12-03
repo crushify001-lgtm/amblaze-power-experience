@@ -29,7 +29,9 @@ import {
 import { supabase } from "@/integrations/supabase/client";
 import type { Database, Json, Tables } from "@/integrations/supabase/types";
 import { formatPrice, productImage, productsQueryOptions } from "@/lib/catalog";
+import { listUserWarrantiesFn, type WarrantyRecord } from "@/lib/warranty.functions";
 import { useAuth, useCart } from "@/components/storefront/app-context";
+import { OrderItemWarrantyButton } from "@/components/storefront/warranty-modal";
 
 export const Route = createFileRoute("/account/orders")({
   head: () => ({
@@ -37,7 +39,8 @@ export const Route = createFileRoute("/account/orders")({
       { title: "Your Orders | AMBLAZE" },
       {
         name: "description",
-        content: "Track your AMBLAZE orders, buy again, and submit verified reviews after delivery.",
+        content:
+          "Track your AMBLAZE orders, activate your +3M free extended warranty, buy again, and submit verified reviews after delivery.",
       },
     ],
   }),
@@ -48,6 +51,7 @@ type OrderStatus = Database["public"]["Enums"]["order_status"];
 type OrderFilterTab = "all" | "not-yet-shipped" | "shipped" | "delivered" | "cancelled";
 
 type OrderWithItems = Tables<"orders"> & {
+  delivered_at?: string | null;
   order_items: Tables<"order_items">[];
 };
 
@@ -109,6 +113,21 @@ function AccountOrdersPage() {
     },
   });
 
+  const warrantiesQuery = useQuery<WarrantyRecord[]>({
+    queryKey: ["account-warranties", user?.id],
+    enabled: Boolean(user?.id),
+    staleTime: 0,
+    queryFn: async () => {
+      if (!user) return [];
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) return [];
+      const res = await listUserWarrantiesFn({ data: { accessToken: token } });
+      if (!res.ok) return [];
+      return res.warranties;
+    },
+  });
+
   const myReviewsQuery = useQuery({
     queryKey: ["account-my-reviews", user?.id],
     enabled: Boolean(user?.id),
@@ -127,6 +146,27 @@ function AccountOrdersPage() {
   const catalogProducts = productsQuery.data ?? [];
   const orders = ordersQuery.data ?? [];
   const myReviews = myReviewsQuery.data ?? [];
+
+  const warrantyByItemId = useMemo(() => {
+    const map = new Map<string, WarrantyRecord>();
+    for (const w of warrantiesQuery.data ?? []) {
+      map.set(w.order_item_id, w);
+    }
+    return map;
+  }, [warrantiesQuery.data]);
+
+  function handleWarrantyRegistered(newWarranty: WarrantyRecord) {
+    if (!user?.id) return;
+    queryClient.setQueryData<WarrantyRecord[]>(["account-warranties", user.id], (prev) => {
+      const current = prev ?? [];
+      if (current.some((w) => w.order_item_id === newWarranty.order_item_id)) {
+        return current.map((w) =>
+          w.order_item_id === newWarranty.order_item_id ? newWarranty : w,
+        );
+      }
+      return [newWarranty, ...current];
+    });
+  }
 
   const filteredOrders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -217,7 +257,7 @@ function AccountOrdersPage() {
           <Package className="mx-auto mb-3 h-10 w-10 text-[#245FFF]" />
           <h1 className="text-2xl font-bold text-[#080D19]">Sign in to view Your Orders</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            Track deliveries, buy items again, and write verified product reviews.
+            Track deliveries, activate your +3M free extended warranty, buy items again, and write verified product reviews.
           </p>
           <div className="mt-6 flex justify-center gap-3">
             <Button asChild className="rounded-full bg-[#080D19] px-6 text-white">
@@ -418,7 +458,9 @@ function AccountOrdersPage() {
                           )}
                           <span>
                             {isDelivered
-                              ? "Delivered"
+                              ? order.delivered_at
+                                ? `Delivered on ${new Date(order.delivered_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}`
+                                : "Delivered"
                               : order.status === "shipped"
                                 ? "In Transit — Out for Delivery Soon"
                                 : order.status === "processing"
@@ -466,6 +508,7 @@ function AccountOrdersPage() {
                     const existingReview = item.product_id
                       ? myReviews.find((r) => r.product_id === item.product_id)
                       : undefined;
+                    const existingWarranty = warrantyByItemId.get(item.id) ?? null;
 
                     return (
                       <div
@@ -511,6 +554,21 @@ function AccountOrdersPage() {
                               >
                                 <RotateCcw className="h-3.5 w-3.5" /> Buy it again
                               </Button>
+
+                              {/* 4-Stage Dynamic Extended Warranty Button + Modal */}
+                              <OrderItemWarrantyButton
+                                orderId={order.id}
+                                orderNumber={order.order_number}
+                                orderStatus={order.status}
+                                paymentStatus={order.payment_status}
+                                deliveredAt={order.delivered_at ?? null}
+                                placedAt={order.placed_at}
+                                orderItemId={item.id}
+                                productName={item.product_name}
+                                existingWarranty={existingWarranty}
+                                onWarrantyRegistered={handleWarrantyRegistered}
+                              />
+
                               <Button
                                 asChild
                                 size="sm"
