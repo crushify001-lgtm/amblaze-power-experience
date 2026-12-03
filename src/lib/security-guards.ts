@@ -39,3 +39,30 @@ export function constantTimeTextEqual(left: string, right: string): boolean {
   }
   return difference === 0;
 }
+
+export type RazorpayOrderPayment = Record<string, unknown> & {
+  id: string;
+  order_id: string;
+};
+
+export function findRazorpayPaymentForOrder(
+  collection: unknown,
+  expectedOrderId: string,
+  expectedPaymentId: string,
+): RazorpayOrderPayment | null {
+  if (typeof collection !== "object" || collection === null) return null;
+
+  const items = (collection as Record<string, unknown>)["items"];
+  if (!Array.isArray(items)) return null;
+
+  for (const item of items) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+
+    const payment = item as Record<string, unknown>;
+    if (payment["id"] === expectedPaymentId && payment["order_id"] === expectedOrderId) {
+      return payment as RazorpayOrderPayment;
+    }
+  }
+
+  return null;
+}

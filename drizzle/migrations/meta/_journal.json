@@ -15,6 +15,13 @@
       "when": 1796291045656,
       "tag": "0001_secure_admin_orders_and_guest_payment_confirmation",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796298992182,
+      "tag": "0002_secure_product_edits_and_review_publication",
+      "breakpoints": true
     }
   ]
 }

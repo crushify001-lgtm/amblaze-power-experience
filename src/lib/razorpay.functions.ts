@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import {
   canVerifyOrder,
   constantTimeTextEqual,
+  findRazorpayPaymentForOrder,
   normalizeTrackingLookup,
 } from "@/lib/security-guards";
 
@@ -330,9 +331,7 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
       .from("payments")
       .select("id, order_id, status, guest_confirmation_token_hash")
       .eq("gateway", "razorpay")
-      .or(
-        `gateway_reference.eq.${razorpayOrderId},gateway_reference.eq.${razorpayPaymentId}`,
-      )
+      .eq("gateway_reference", razorpayOrderId)
       .maybeSingle();
 
     if (lookupError || !paymentRow) {
@@ -381,7 +380,7 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
         method: "GET",
         headers,
       }),
-      fetch(`${GATEWAY_BASE_URL}/payments/${encodeURIComponent(razorpayPaymentId)}`, {
+      fetch(`${GATEWAY_BASE_URL}/orders/${encodeURIComponent(razorpayOrderId)}/payments`, {
         method: "GET",
         headers,
       }),
@@ -397,31 +396,32 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
       message?: string;
     };
 
-    const rzpPayment = (await paymentRes.json()) as {
-      id?: string;
-      status?: string;
-      order_id?: string;
-      amount?: number;
-      currency?: string;
-      error?: { description?: string };
-      message?: string;
-    };
+    const paymentCollection = (await paymentRes.json()) as unknown;
 
     if (!orderRes.ok || !rzpOrder.id) {
       throw new Error(
         rzpOrder.error?.description ?? rzpOrder.message ?? "Could not verify Razorpay order via gateway.",
       );
     }
-    if (!paymentRes.ok || !rzpPayment.id) {
-      throw new Error(
-        rzpPayment.error?.description ??
-          rzpPayment.message ??
-          "Could not verify Razorpay payment via gateway.",
-      );
+    if (!paymentRes.ok) {
+      throw new Error("Could not verify Razorpay payment via gateway.");
     }
-    if (rzpOrder.id !== razorpayOrderId || rzpPayment.id !== razorpayPaymentId) {
+    const selectedPayment = findRazorpayPaymentForOrder(
+      paymentCollection,
+      razorpayOrderId,
+      razorpayPaymentId,
+    );
+    if (rzpOrder.id !== razorpayOrderId || !selectedPayment) {
       throw new Error("Razorpay returned a different order or payment.");
     }
+
+    const rzpPayment = selectedPayment as {
+      id: string;
+      status?: string;
+      order_id: string;
+      amount?: number;
+      currency?: string;
+    };
 
     const expectedAmountPaise = Math.round((orderRow.total_inr ?? orderRow.subtotal_inr) * 100);
 
@@ -430,7 +430,7 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
         `Order is not paid on Razorpay (status: ${rzpOrder.status ?? "unknown"}).`,
       );
     }
-    if (rzpPayment.order_id !== data.razorpay_order_id) {
+    if (rzpPayment.order_id !== razorpayOrderId) {
       throw new Error("Payment does not belong to this Razorpay order.");
     }
     if (rzpPayment.currency !== "INR" || rzpPayment.amount !== expectedAmountPaise) {

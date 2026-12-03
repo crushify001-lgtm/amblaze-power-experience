@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   canVerifyOrder,
+  findRazorpayPaymentForOrder,
   hasAdminMfaAssurance,
   normalizeTrackingLookup,
 } from "@/lib/security-guards";
@@ -29,5 +30,19 @@ describe("security guards", () => {
     expect(canVerifyOrder("user-a", "user-b", true)).toBe(false);
     expect(canVerifyOrder(null, null, false)).toBe(false);
     expect(canVerifyOrder(null, null, true)).toBe(true);
+  });
+
+  it("only selects a payment listed under the requested Razorpay order", () => {
+    const collection = {
+      items: [
+        { id: "pay_owned", order_id: "order_owned" },
+        { id: "pay_other", order_id: "order_other" },
+      ],
+    };
+
+    expect(findRazorpayPaymentForOrder(collection, "order_owned", "pay_owned")?.id).toBe(
+      "pay_owned",
+    );
+    expect(findRazorpayPaymentForOrder(collection, "order_owned", "pay_other")).toBeNull();
   });
 });
