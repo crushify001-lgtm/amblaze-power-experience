@@ -9,8 +9,8 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
-  ShieldCheck,
   ShieldAlert,
+  ShieldCheck,
   Wrench,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -26,22 +26,124 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { supabase } from "@/integrations/supabase/client";
-import {
-  adminListWarrantiesFn,
-  adminUpdateWarrantyStatusFn,
-  type WarrantyRecord,
-} from "@/lib/warranty.functions";
 import { downloadWarrantyCertificatePdf } from "@/lib/warranty-pdf";
 
 type StatusFilter = "all" | "active" | "claimed" | "void";
+type WarrantyStatus = "active" | "claimed" | "void";
+
+interface NormalizedWarranty {
+  id: string;
+  warranty_number: string;
+  order_id: string;
+  order_item_id: string;
+  user_id: string | null;
+  order_number: string;
+  customer_name: string;
+  customer_email: string;
+  customer_phone: string | null;
+  product_name: string;
+  product_slug: string;
+  delivered_at: string;
+  registered_at: string;
+  base_expires_at: string;
+  expires_at: string;
+  extended_expires_at: string;
+  status: WarrantyStatus;
+  claim_notes: string | null;
+  claimed_at: string | null;
+  created_at: string;
+}
+
+interface WarrantiesTableClient {
+  from: (table: "warranties") => {
+    select: (cols: string) => {
+      order: (
+        col: string,
+        opts: { ascending: boolean },
+      ) => Promise<{
+        data: Record<string, unknown>[] | null;
+        error: { message: string } | null;
+      }>;
+    };
+    update: (patch: Record<string, unknown>) => {
+      eq: (
+        col: string,
+        val: string,
+      ) => {
+        select: (cols: string) => Promise<{
+          data: { id: string }[] | null;
+          error: { message: string } | null;
+        }>;
+      };
+    };
+  };
+}
+
+function readStr(row: Record<string, unknown>, key: string, fallback = ""): string {
+  const val = row[key];
+  return typeof val === "string" && val.length > 0 ? val : fallback;
+}
+
+function readNullableStr(row: Record<string, unknown>, key: string): string | null {
+  const val = row[key];
+  return typeof val === "string" && val.length > 0 ? val : null;
+}
+
+function addMonthsIso(iso: string, months: number): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return new Date().toISOString();
+  d.setMonth(d.getMonth() + months);
+  return d.toISOString();
+}
+
+function normalizeWarrantyRow(row: Record<string, unknown>): NormalizedWarranty {
+  const nowIso = new Date().toISOString();
+  const createdAt = readStr(row, "created_at", nowIso);
+  const deliveredAt = readStr(row, "delivered_at", createdAt);
+  const registeredAt = readStr(row, "registered_at", createdAt);
+  const expiresAt =
+    readNullableStr(row, "extended_expires_at") ??
+    readNullableStr(row, "expires_at") ??
+    addMonthsIso(deliveredAt, 6);
+  const baseExpiresAt = readNullableStr(row, "base_expires_at") ?? addMonthsIso(deliveredAt, 3);
+  const rawStatus = readStr(row, "status", "active").toLowerCase();
+  const status: WarrantyStatus =
+    rawStatus === "claimed" || rawStatus === "void" ? rawStatus : "active";
+
+  return {
+    id: readStr(row, "id"),
+    warranty_number: readStr(row, "warranty_number", "AMB-WRT"),
+    order_id: readStr(row, "order_id"),
+    order_item_id: readStr(row, "order_item_id"),
+    user_id: readNullableStr(row, "user_id"),
+    order_number: readStr(row, "order_number", "—"),
+    customer_name: readStr(row, "customer_name", "AMBLAZE Customer"),
+    customer_email: readStr(row, "customer_email", "—"),
+    customer_phone: readNullableStr(row, "customer_phone"),
+    product_name: readStr(row, "product_name", "AMBLAZE Product"),
+    product_slug: readStr(row, "product_slug"),
+    delivered_at: deliveredAt,
+    registered_at: registeredAt,
+    base_expires_at: baseExpiresAt,
+    expires_at: expiresAt,
+    extended_expires_at: expiresAt,
+    status,
+    claim_notes: readNullableStr(row, "claim_notes"),
+    claimed_at: readNullableStr(row, "claimed_at"),
+    created_at: createdAt,
+  };
+}
 
 function getDaysRemaining(expiresIso: string): number {
   const diffMs = new Date(expiresIso).getTime() - Date.now();
+  if (Number.isNaN(diffMs)) return 0;
   return Math.ceil(diffMs / (1000 * 60 * 60 * 24));
 }
 
 function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString("en-IN", {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString("en-IN", {
     day: "numeric",
     month: "short",
     year: "numeric",
@@ -55,19 +157,54 @@ export function AdminWarrantiesTab() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const [claimTarget, setClaimTarget] = useState<WarrantyRecord | null>(null);
+  const [claimTarget, setClaimTarget] = useState<NormalizedWarranty | null>(null);
   const [claimNotes, setClaimNotes] = useState("");
 
   const warrantiesQuery = useQuery({
     queryKey: ["admin-warranties"],
     staleTime: 0,
     queryFn: async () => {
-      const { data: sessionData } = await supabase.auth.getSession();
-      const token = sessionData.session?.access_token;
-      if (!token) throw new Error("Admin session expired. Please sign in again.");
-      const res = await adminListWarrantiesFn({ data: { accessToken: token } });
-      if (!res.ok) throw new Error(res.error ?? "Failed to load warranties.");
-      return res;
+      const client = supabase as unknown as WarrantiesTableClient;
+      const [{ data: rawWarranties, error: wErr }, { data: deliveredOrders }] = await Promise.all([
+        client.from("warranties").select("*").order("created_at", { ascending: false }),
+        supabase
+          .from("orders")
+          .select("id, order_items(id)")
+          .eq("status", "delivered")
+          .eq("payment_status", "paid"),
+      ]);
+
+      if (wErr) {
+        throw new Error(wErr.message);
+      }
+
+      const warranties = (rawWarranties ?? []).map(normalizeWarrantyRow);
+      const deliveredItemCount = (deliveredOrders ?? []).reduce((sum, o) => {
+        const items = Array.isArray(o.order_items) ? o.order_items.length : 0;
+        return sum + items;
+      }, 0);
+
+      const now = Date.now();
+      const activeCount = warranties.filter(
+        (w) => w.status === "active" && new Date(w.extended_expires_at).getTime() > now,
+      ).length;
+      const claimedCount = warranties.filter((w) => w.status === "claimed").length;
+      const totalRegistered = warranties.length;
+      const conversionRate =
+        deliveredItemCount > 0
+          ? Math.min(100, Math.round((totalRegistered / deliveredItemCount) * 100))
+          : 0;
+
+      return {
+        warranties,
+        stats: {
+          totalRegistered,
+          activeCount,
+          claimedCount,
+          deliveredItemCount,
+          conversionRate,
+        },
+      };
     },
   });
 
@@ -111,30 +248,27 @@ export function AdminWarrantiesTab() {
   }
 
   async function handleStatusUpdate(
-    warranty: WarrantyRecord,
-    nextStatus: "active" | "claimed" | "void",
+    warranty: NormalizedWarranty,
+    nextStatus: WarrantyStatus,
     notes?: string,
   ) {
     setBusyId(warranty.id);
     try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      const token = sessionData.session?.access_token;
-      if (!token) {
-        toast.error("Admin session expired. Please sign in again.");
-        return;
-      }
+      const client = supabase as unknown as WarrantiesTableClient;
+      const patch: Record<string, unknown> = {
+        status: nextStatus,
+        ...(nextStatus === "claimed" ? { claimed_at: new Date().toISOString() } : {}),
+        ...(notes !== undefined ? { claim_notes: notes || null } : {}),
+      };
 
-      const res = await adminUpdateWarrantyStatusFn({
-        data: {
-          accessToken: token,
-          warrantyId: warranty.id,
-          status: nextStatus,
-          ...(notes !== undefined ? { claimNotes: notes } : {}),
-        },
-      });
+      const { data, error } = await client
+        .from("warranties")
+        .update(patch)
+        .eq("id", warranty.id)
+        .select("id");
 
-      if (!res.ok) {
-        toast.error(res.error ?? "Could not update warranty status.");
+      if (error || !data?.length) {
+        toast.error(error?.message ?? "Could not update warranty. Check admin RLS policy.");
         return;
       }
 
@@ -388,7 +522,11 @@ export function AdminWarrantiesTab() {
                           type="button"
                           size="sm"
                           variant="outline"
-                          onClick={() => downloadWarrantyCertificatePdf(w)}
+                          onClick={() =>
+                            downloadWarrantyCertificatePdf(
+                              w as unknown as Parameters<typeof downloadWarrantyCertificatePdf>[0],
+                            )
+                          }
                           className="h-8 rounded-lg border-white/15 bg-[#060A13] px-2.5 text-[11px] text-white hover:bg-white/10"
                         >
                           <Download className="h-3.5 w-3.5" /> PDF
