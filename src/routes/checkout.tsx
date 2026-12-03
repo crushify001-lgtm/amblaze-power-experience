@@ -1,13 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ClipboardEvent,
-  type FormEvent,
-  type KeyboardEvent,
-} from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import {
@@ -38,7 +29,9 @@ import { useAuth, useCart } from "@/components/storefront/app-context";
 
 const COUPON_STORAGE_KEY = "amblaze.coupon.v1";
 const OTP_COOLDOWN_KEY = "amblaze_otp_cooldown_expires_at";
-const OTP_COOLDOWN_SECONDS = 180;
+const VERIFIED_GUEST_EMAIL_KEY = "amblaze_verified_guest_email";
+const VERIFICATION_CHANNEL = "amblaze_email_verification";
+const LINK_COOLDOWN_SECONDS = 180;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const Route = createFileRoute("/checkout")({
@@ -130,7 +123,6 @@ interface CheckoutFormState {
 
 interface ConfirmedOrderSummary {
   orderNumber: string;
-  trackingCode: string;
   email: string;
   destination: string;
   totalPaid: number;
@@ -157,19 +149,13 @@ function CheckoutPage() {
   const [submitting, setSubmitting] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState<ConfirmedOrderSummary | null>(null);
   const [copiedOrder, setCopiedOrder] = useState(false);
-  const [copiedTrackingCode, setCopiedTrackingCode] = useState(false);
 
-  // Guest Email OTP State
+  // Guest Email Confirmation Link State
   const [guestEmailVerified, setGuestEmailVerified] = useState(false);
-  const [otpSent, setOtpSent] = useState(false);
-  const [sendingOtp, setSendingOtp] = useState(false);
-  const [verifyingOtp, setVerifyingOtp] = useState(false);
-  const [otpDigits, setOtpDigits] = useState<string[]>(["", "", "", "", "", ""]);
-  const [otpError, setOtpError] = useState<string | null>(null);
-  const [otpShake, setOtpShake] = useState(false);
+  const [linkSent, setLinkSent] = useState(false);
+  const [sendingLink, setSendingLink] = useState(false);
   const [cooldownLeft, setCooldownLeft] = useState(0);
 
-  const otpInputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const fullNameInputRef = useRef<HTMLInputElement | null>(null);
 
   // Pincode Auto-Fill State
@@ -191,7 +177,7 @@ function CheckoutPage() {
     }
   }, [user?.email]);
 
-  // Restore persisted 3-minute OTP cooldown across tab refreshes
+  // Restore persisted 3-minute confirmation link cooldown across tab refreshes
   useEffect(() => {
     if (typeof window === "undefined") return;
     const raw = window.sessionStorage.getItem(OTP_COOLDOWN_KEY);
@@ -204,7 +190,7 @@ function CheckoutPage() {
     }
   }, []);
 
-  // Tick OTP cooldown timer every second
+  // Tick cooldown timer every second
   useEffect(() => {
     if (cooldownLeft <= 0) return;
     const timer = window.setInterval(() => {
@@ -220,6 +206,73 @@ function CheckoutPage() {
     }, 1000);
     return () => window.clearInterval(timer);
   }, [cooldownLeft]);
+
+  // Real-time cross-tab verification listener (Supabase Auth + localStorage + BroadcastChannel)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const unlockForEmail = (verifiedEmail: string) => {
+      const normalized = verifiedEmail.trim().toLowerCase();
+      if (!normalized) return;
+      setForm((prev) => ({ ...prev, email: normalized }));
+      setGuestEmailVerified(true);
+      setLinkSent(false);
+      toast.success("Email confirmed! You can now complete your delivery details.");
+      window.setTimeout(() => {
+        fullNameInputRef.current?.focus();
+      }, 100);
+    };
+
+    // Check if already verified in another tab before returning here
+    const storedEmail = window.localStorage.getItem(VERIFIED_GUEST_EMAIL_KEY)?.trim().toLowerCase();
+    if (storedEmail && EMAIL_REGEX.test(storedEmail)) {
+      setForm((prev) => ({ ...prev, email: prev.email || storedEmail }));
+      if (!form.email || form.email.trim().toLowerCase() === storedEmail) {
+        setGuestEmailVerified(true);
+        setLinkSent(false);
+      }
+    }
+
+    const { data: authSubscription } = supabase.auth.onAuthStateChange((_event, session) => {
+      const sessionEmail = session?.user?.email?.trim().toLowerCase();
+      if (sessionEmail) {
+        unlockForEmail(sessionEmail);
+      }
+    });
+
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== VERIFIED_GUEST_EMAIL_KEY) return;
+      if (event.newValue && EMAIL_REGEX.test(event.newValue.trim())) {
+        unlockForEmail(event.newValue);
+      } else if (event.newValue === null) {
+        setGuestEmailVerified(false);
+      }
+    };
+    window.addEventListener("storage", handleStorage);
+
+    let channel: BroadcastChannel | null = null;
+    try {
+      if ("BroadcastChannel" in window) {
+        channel = new BroadcastChannel(VERIFICATION_CHANNEL);
+        channel.onmessage = (event: MessageEvent<{ type?: string; email?: string }>) => {
+          if (event.data?.type === "confirmed" && event.data.email) {
+            unlockForEmail(event.data.email);
+          } else if (event.data?.type === "denied") {
+            setGuestEmailVerified(false);
+            toast.error("Email verification was denied.");
+          }
+        };
+      }
+    } catch {
+      channel = null;
+    }
+
+    return () => {
+      authSubscription.subscription.unsubscribe();
+      window.removeEventListener("storage", handleStorage);
+      channel?.close();
+    };
+  }, [form.email]);
 
   const savedAddressesQuery = useQuery({
     queryKey: ["checkout-addresses", user?.id],
@@ -286,7 +339,9 @@ function CheckoutPage() {
       .then((res) => res.json())
       .then((json: unknown) => {
         if (cancelled) return;
-        const first = Array.isArray(json) ? (json[0] as { Status?: string; PostOffice?: Array<{ District?: string; State?: string }> }) : null;
+        const first = Array.isArray(json)
+          ? (json[0] as { Status?: string; PostOffice?: Array<{ District?: string; State?: string }> })
+          : null;
         const office = first?.Status === "Success" ? first.PostOffice?.[0] : null;
         const days = getEstimatedDaysForPin(pin);
         if (office?.District && office?.State) {
@@ -348,123 +403,44 @@ function CheckoutPage() {
     });
   }
 
-  async function handleSendOtp() {
+  async function handleSendConfirmationLink() {
     const cleanedEmail = form.email.trim().toLowerCase();
-    if (!EMAIL_REGEX.test(cleanedEmail) || cooldownLeft > 0 || sendingOtp) {
+    if (!EMAIL_REGEX.test(cleanedEmail) || cooldownLeft > 0 || sendingLink) {
       return;
     }
 
-    setSendingOtp(true);
-    setOtpError(null);
+    setSendingLink(true);
     const { error } = await supabase.auth.signInWithOtp({
       email: cleanedEmail,
-      options: { shouldCreateUser: true },
+      options: {
+        shouldCreateUser: true,
+        emailRedirectTo: `${window.location.origin}/confirm-email?email=${encodeURIComponent(cleanedEmail)}`,
+      },
     });
-    setSendingOtp(false);
+    setSendingLink(false);
 
     if (error) {
-      toast.error(error.message || "Could not send verification code. Please try again.");
+      toast.error(error.message || "Could not send confirmation link. Please try again.");
       return;
     }
 
-    const expiresAt = Date.now() + OTP_COOLDOWN_SECONDS * 1000;
+    const expiresAt = Date.now() + LINK_COOLDOWN_SECONDS * 1000;
     if (typeof window !== "undefined") {
       window.sessionStorage.setItem(OTP_COOLDOWN_KEY, String(expiresAt));
     }
-    setCooldownLeft(OTP_COOLDOWN_SECONDS);
-    setOtpSent(true);
-    setOtpDigits(["", "", "", "", "", ""]);
-    toast.success(`Verification code sent to ${cleanedEmail}. Please check your inbox.`);
-    window.setTimeout(() => {
-      otpInputRefs.current[0]?.focus();
-    }, 60);
-  }
-
-  const verifyOtpCode = useCallback(
-    async (token: string) => {
-      const cleanedEmail = form.email.trim().toLowerCase();
-      if (token.length !== 6 || verifyingOtp) return;
-
-      setVerifyingOtp(true);
-      setOtpError(null);
-
-      const { error } = await supabase.auth.verifyOtp({
-        email: cleanedEmail,
-        token,
-        type: "email",
-      });
-      setVerifyingOtp(false);
-
-      if (error) {
-        setOtpShake(true);
-        setOtpDigits(["", "", "", "", "", ""]);
-        setOtpError("Invalid or expired verification code. Please try again.");
-        toast.error("Invalid or expired verification code. Please try again.");
-        window.setTimeout(() => {
-          setOtpShake(false);
-          otpInputRefs.current[0]?.focus();
-        }, 420);
-        return;
-      }
-
-      setGuestEmailVerified(true);
-      setOtpSent(false);
-      setOtpError(null);
-      toast.success("Email verified! You can now complete your delivery details.");
-      window.setTimeout(() => {
-        fullNameInputRef.current?.focus();
-      }, 100);
-    },
-    [form.email, verifyingOtp],
-  );
-
-  function handleOtpChange(index: number, rawValue: string) {
-    const digit = rawValue.replace(/\D/g, "").slice(-1);
-    const next = [...otpDigits];
-    next[index] = digit;
-    setOtpDigits(next);
-    setOtpError(null);
-
-    if (digit && index < 5) {
-      otpInputRefs.current[index + 1]?.focus();
-    }
-
-    const joined = next.join("");
-    if (joined.length === 6) {
-      void verifyOtpCode(joined);
-    }
-  }
-
-  function handleOtpKeyDown(index: number, e: KeyboardEvent<HTMLInputElement>) {
-    if (e.key === "Backspace" && !otpDigits[index] && index > 0) {
-      otpInputRefs.current[index - 1]?.focus();
-    }
-  }
-
-  function handleOtpPaste(e: ClipboardEvent<HTMLInputElement>) {
-    const pasted = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 6);
-    if (!pasted) return;
-    e.preventDefault();
-    const next = ["", "", "", "", "", ""];
-    for (let i = 0; i < pasted.length; i += 1) {
-      next[i] = pasted[i] ?? "";
-    }
-    setOtpDigits(next);
-    setOtpError(null);
-    const focusIdx = Math.min(5, pasted.length);
-    otpInputRefs.current[focusIdx]?.focus();
-    if (pasted.length === 6) {
-      void verifyOtpCode(pasted);
-    }
+    setCooldownLeft(LINK_COOLDOWN_SECONDS);
+    setLinkSent(true);
+    toast.success("Confirmation link sent to your email. Please check your inbox.");
   }
 
   function handleChangeVerifiedEmail() {
     const ok = window.confirm("Changing your email will require re-verification. Continue?");
     if (!ok) return;
     setGuestEmailVerified(false);
-    setOtpSent(false);
-    setOtpDigits(["", "", "", "", "", ""]);
-    setOtpError(null);
+    setLinkSent(false);
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem(VERIFIED_GUEST_EMAIL_KEY);
+    }
   }
 
   async function applyCoupon(event: FormEvent<HTMLFormElement>) {
@@ -618,10 +594,10 @@ function CheckoutPage() {
               }
               if (typeof window !== "undefined") {
                 window.sessionStorage.removeItem(COUPON_STORAGE_KEY);
+                window.localStorage.removeItem(VERIFIED_GUEST_EMAIL_KEY);
               }
               setConfirmedOrder({
                 orderNumber: orderData.orderNumber,
-                trackingCode: orderData.trackingCode,
                 email: snapshotEmail,
                 destination: snapshotDestination,
                 totalPaid: snapshotTotal,
@@ -661,14 +637,7 @@ function CheckoutPage() {
     window.setTimeout(() => setCopiedOrder(false), 2500);
   }
 
-  function handleCopyTrackingCode(trackingCode: string) {
-    void navigator.clipboard?.writeText(trackingCode);
-    setCopiedTrackingCode(true);
-    toast.success("Private tracking code copied!");
-    window.setTimeout(() => setCopiedTrackingCode(false), 2500);
-  }
-
-  // Upgraded "Save Your Order Number" Confirmation Screen
+  // Order Confirmation Screen (Order Number + Email only)
   if (confirmedOrder) {
     const trackUrl = `/track-order?order=${encodeURIComponent(confirmedOrder.orderNumber)}&email=${encodeURIComponent(confirmedOrder.email)}`;
     return (
@@ -683,19 +652,18 @@ function CheckoutPage() {
             Your payment has been captured and verified via Razorpay.
           </p>
 
-          {/* Highlighted Order Card + 1-Click Copy */}
-          <div className="mt-6 rounded-2xl border border-[#245FFF]/25 bg-[#080D19] p-5 text-white">
+          <div className="mt-6 rounded-2xl border border-[#245FFF]/25 bg-[#080D19] p-5 text-[#F7F8FA]">
             <p className="text-[11px] font-semibold uppercase tracking-widest text-slate-300">
               Your Order Number
             </p>
             <div className="mt-2 flex flex-wrap items-center justify-center gap-3">
-              <span className="font-mono text-xl font-bold tracking-wider text-white sm:text-2xl">
+              <span className="font-mono text-xl font-bold tracking-wider text-[#F7F8FA] sm:text-2xl">
                 {confirmedOrder.orderNumber}
               </span>
               <button
                 type="button"
                 onClick={() => handleCopyOrderNumber(confirmedOrder.orderNumber)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/15 px-3.5 text-xs font-semibold text-white transition hover:bg-white/25"
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#101A2D] px-3.5 text-xs font-semibold text-[#F7F8FA] ring-1 ring-slate-600/50 transition hover:bg-[#245FFF]"
               >
                 {copiedOrder ? (
                   <>
@@ -708,41 +676,13 @@ function CheckoutPage() {
                 )}
               </button>
             </div>
-            <div className="mt-4 border-t border-white/15 pt-4">
-              <p className="text-[11px] font-semibold uppercase tracking-widest text-slate-300">
-                Private Tracking Code
-              </p>
-              <div className="mt-2 flex flex-wrap items-center justify-center gap-3">
-                <span className="break-all font-mono text-sm font-semibold text-white sm:text-base">
-                  {confirmedOrder.trackingCode}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleCopyTrackingCode(confirmedOrder.trackingCode)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/15 px-3.5 text-xs font-semibold text-white transition hover:bg-white/25"
-                >
-                  {copiedTrackingCode ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-emerald-400" /> Copied
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" /> Copy code
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
           </div>
 
-          {/* Friendly Save Reminder Banner */}
           <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-left text-xs leading-relaxed text-amber-950">
-            <strong>Please save both your order number and private tracking code.</strong> You will
-            need them with your checkout email (<strong>{confirmedOrder.email}</strong>) to view
-            order details. The code is not included in the tracking link.
+            <strong>Please save this order number.</strong> You will need your Order Number and
+            Email (<strong>{confirmedOrder.email}</strong>) to track your package delivery.
           </div>
 
-          {/* Quick Order Summary */}
           <div className="mt-5 grid grid-cols-1 gap-3 rounded-2xl border border-border bg-[#f5f7fc] p-4 text-left text-xs sm:grid-cols-2">
             <div className="flex items-start gap-2.5">
               <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#245FFF]" />
@@ -762,11 +702,10 @@ function CheckoutPage() {
             </div>
           </div>
 
-          {/* Direct Pre-filled Track Order Now + Continue Shopping */}
           <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
             <a
               href={trackUrl}
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[#FF6538] px-6 text-sm font-semibold text-white transition hover:bg-[#FF8A54]"
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[#FF6538] px-6 text-sm font-semibold text-[#F7F8FA] transition hover:bg-[#FF8A54]"
             >
               <PackageSearch className="h-4 w-4" /> Track Order Now
             </a>
@@ -804,7 +743,7 @@ function CheckoutPage() {
         <div className="rounded-2xl border border-border bg-white p-8 text-center sm:p-10">
           <h2 className="text-lg font-semibold text-[#080D19] sm:text-xl">Nothing to check out yet</h2>
           <p className="mt-2 text-sm text-muted-foreground">Add products to your bag first.</p>
-          <Button asChild className="mt-6 h-11 rounded-full bg-[#FF6538] px-6 text-white hover:bg-[#FF8A54]">
+          <Button asChild className="mt-6 h-11 rounded-full bg-[#FF6538] px-6 text-[#F7F8FA] hover:bg-[#FF8A54]">
             <Link to="/shop/{-$category}" params={{}} search={{ q: "", sort: "featured" }}>
               Continue Browsing
             </Link>
@@ -817,7 +756,7 @@ function CheckoutPage() {
             noValidate
             className="space-y-6 rounded-2xl border border-border bg-white p-5 sm:p-6 lg:col-span-7"
           >
-            {/* Step 1: Contact Email Verification Gate */}
+            {/* Step 1: Contact Email Confirmation Link Gate */}
             <div className="rounded-2xl border border-slate-200 bg-[#080D19]/[0.02] p-4 sm:p-5">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -868,72 +807,36 @@ function CheckoutPage() {
                 {!isEmailVerified && (
                   <Button
                     type="button"
-                    disabled={!isEmailValid || sendingOtp || cooldownLeft > 0}
-                    onClick={() => void handleSendOtp()}
-                    className="h-11 shrink-0 rounded-full bg-[#080D19] px-5 text-xs font-semibold text-white hover:bg-[#101A2D] disabled:opacity-50"
+                    disabled={!isEmailValid || sendingLink || cooldownLeft > 0}
+                    onClick={() => void handleSendConfirmationLink()}
+                    className="h-11 shrink-0 rounded-full bg-[#080D19] px-5 text-xs font-semibold text-[#F7F8FA] hover:bg-[#101A2D] disabled:opacity-50"
                   >
-                    {sendingOtp ? (
+                    {sendingLink ? (
                       <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Sending code...
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Sending link...
                       </>
                     ) : cooldownLeft > 0 ? (
-                      `Resend in ${formatCountdown(cooldownLeft)}`
-                    ) : otpSent ? (
-                      "Resend Code"
+                      `Resend Link in ${formatCountdown(cooldownLeft)}`
+                    ) : linkSent ? (
+                      "Resend Confirmation Link"
                     ) : (
-                      "Send Verification Code"
+                      "Send Confirmation Link"
                     )}
                   </Button>
                 )}
               </div>
               {errors.email && <p className="mt-1.5 text-xs text-destructive">{errors.email}</p>}
 
-              {!isEmailVerified && !otpSent && (
+              {!isEmailVerified && !linkSent && (
                 <p className="mt-2.5 text-xs text-muted-foreground">
                   Please verify your email address to unlock shipping details and place your order.
                 </p>
               )}
 
-              {/* 6-Digit OTP Input Boxes */}
-              {!isEmailVerified && otpSent && (
-                <div className="mt-4 space-y-3 border-t border-slate-200 pt-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-xs font-semibold text-[#080D19]">
-                      Enter the 6-digit verification code sent to {form.email.trim()}
-                    </p>
-                    {verifyingOtp && (
-                      <span className="inline-flex items-center gap-1 text-xs font-medium text-[#245FFF]">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Verifying code...
-                      </span>
-                    )}
-                  </div>
-
-                  <div
-                    className={`flex items-center gap-2 transition-transform ${
-                      otpShake ? "animate-bounce" : ""
-                    }`}
-                  >
-                    {otpDigits.map((digit, idx) => (
-                      <input
-                        key={idx}
-                        ref={(el) => {
-                          otpInputRefs.current[idx] = el;
-                        }}
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={1}
-                        value={digit}
-                        disabled={verifyingOtp}
-                        aria-label={`Verification digit ${idx + 1}`}
-                        onChange={(e) => handleOtpChange(idx, e.target.value)}
-                        onKeyDown={(e) => handleOtpKeyDown(idx, e)}
-                        onPaste={handleOtpPaste}
-                        className="h-12 w-11 rounded-xl border border-slate-300 bg-white text-center font-mono text-lg font-bold text-[#080D19] outline-none transition focus:border-[#245FFF] focus:ring-2 focus:ring-[#245FFF]/20 sm:w-12"
-                      />
-                    ))}
-                  </div>
-
-                  {otpError && <p className="text-xs font-medium text-red-600">{otpError}</p>}
+              {!isEmailVerified && linkSent && (
+                <div className="mt-3.5 rounded-xl border border-[#245FFF]/25 bg-[#245FFF]/5 px-4 py-3 text-xs leading-relaxed text-[#080D19]">
+                  Verification link sent to <strong>{form.email.trim()}</strong>. Open the link in
+                  your inbox and click <strong>Confirm</strong> to unlock checkout automatically.
                 </div>
               )}
             </div>
@@ -1070,7 +973,7 @@ function CheckoutPage() {
               type="submit"
               size="lg"
               disabled={!isEmailVerified || submitting}
-              className="h-12 w-full rounded-full bg-[#FF6538] text-sm font-semibold text-white hover:bg-[#FF8A54] disabled:opacity-50 sm:text-base"
+              className="h-12 w-full rounded-full bg-[#FF6538] text-sm font-semibold text-[#F7F8FA] hover:bg-[#FF8A54] disabled:opacity-50 sm:text-base"
             >
               <Lock className="h-4 w-4" />{" "}
               {!isEmailVerified
