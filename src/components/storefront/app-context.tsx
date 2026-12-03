@@ -37,18 +37,22 @@ interface CartContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 const CartContext = createContext<CartContextValue | null>(null);
 const CART_STORAGE_KEY = "amblaze.cart.v1";
+const CART_OWNER_KEY = "amblaze.cart.owner.v1";
 
 function safeCartValue(): CartLine[] {
+  if (typeof window === "undefined") return [];
   try {
     const parsed: unknown = JSON.parse(window.localStorage.getItem(CART_STORAGE_KEY) ?? "[]");
     if (!Array.isArray(parsed)) return [];
-    return parsed.flatMap((entry): CartLine[] => {
-      if (typeof entry !== "object" || entry === null) return [];
+    const deduped = new Map<string, number>();
+    for (const entry of parsed) {
+      if (typeof entry !== "object" || entry === null) continue;
       const item = entry as Record<string, unknown>;
-      if (typeof item["slug"] !== "string" || typeof item["quantity"] !== "number") return [];
-      if (!Number.isInteger(item["quantity"]) || item["quantity"] < 1) return [];
-      return [{ slug: item["slug"], quantity: Math.min(99, item["quantity"]) }];
-    });
+      if (typeof item["slug"] !== "string" || typeof item["quantity"] !== "number") continue;
+      if (!Number.isInteger(item["quantity"]) || item["quantity"] < 1) continue;
+      deduped.set(item["slug"], Math.min(99, item["quantity"]));
+    }
+    return [...deduped.entries()].map(([slug, quantity]) => ({ slug, quantity }));
   } catch {
     return [];
   }
@@ -64,7 +68,11 @@ async function accountCartId(userId: string): Promise<string> {
   return data.id;
 }
 
-async function mergeAccountCart(userId: string, guestItems: CartLine[]): Promise<CartLine[]> {
+async function loadOrMergeAccountCart(
+  userId: string,
+  guestItems: CartLine[],
+  shouldMergeGuestItems: boolean,
+): Promise<CartLine[]> {
   const cartId = await accountCartId(userId);
   const { data: existingItems, error: existingError } = await supabase
     .from("cart_items")
@@ -74,34 +82,58 @@ async function mergeAccountCart(userId: string, guestItems: CartLine[]): Promise
 
   const existingIds = (existingItems ?? []).map((item) => item.product_id);
   const existingProducts = existingIds.length
-    ? await supabase.from("products").select("id, slug").in("id", existingIds)
+    ? await supabase
+        .from("products")
+        .select("id, slug, stock_qty")
+        .in("id", existingIds)
+        .eq("is_active", true)
     : { data: [], error: null };
   if (existingProducts.error) throw existingProducts.error;
 
   const quantities = new Map<string, number>();
   for (const item of existingItems ?? []) {
     const product = existingProducts.data?.find((candidate) => candidate.id === item.product_id);
-    if (product) quantities.set(product.slug, item.quantity);
+    if (!product) continue;
+    const maxAllowed = product.stock_qty !== null ? Math.max(0, product.stock_qty) : 99;
+    const clamped = Math.min(99, maxAllowed, Math.max(1, item.quantity));
+    if (clamped > 0) {
+      quantities.set(product.slug, clamped);
+    }
   }
-  for (const item of guestItems) {
-    quantities.set(item.slug, Math.min(99, (quantities.get(item.slug) ?? 0) + item.quantity));
+
+  // Only merge guest localStorage items ONCE when a guest signs in.
+  // Never re-add an already-synced account cart on page refreshes.
+  if (shouldMergeGuestItems && guestItems.length > 0) {
+    for (const item of guestItems) {
+      quantities.set(item.slug, Math.min(99, (quantities.get(item.slug) ?? 0) + item.quantity));
+    }
   }
 
   const slugs = [...quantities.keys()];
-  const products = slugs.length
-    ? await supabase.from("products").select("id, slug").in("slug", slugs).eq("is_active", true)
-    : { data: [], error: null };
+  if (slugs.length === 0) return [];
+
+  const products = await supabase
+    .from("products")
+    .select("id, slug, stock_qty")
+    .in("slug", slugs)
+    .eq("is_active", true);
   if (products.error) throw products.error;
 
   const rows = (products.data ?? []).flatMap((product) => {
-    const quantity = quantities.get(product.slug);
-    return quantity ? [{ cart_id: cartId, product_id: product.id, quantity }] : [];
+    const rawQty = quantities.get(product.slug);
+    if (!rawQty) return [];
+    const maxAllowed = product.stock_qty !== null ? Math.max(0, product.stock_qty) : 99;
+    const clampedQty = Math.min(99, maxAllowed, rawQty);
+    return clampedQty > 0 ? [{ cart_id: cartId, product_id: product.id, quantity: clampedQty }] : [];
   });
 
-  if (rows.length) {
-    const { error } = await supabase.from("cart_items").upsert(rows, { onConflict: "cart_id,product_id" });
+  if (shouldMergeGuestItems && rows.length > 0) {
+    const { error } = await supabase
+      .from("cart_items")
+      .upsert(rows, { onConflict: "cart_id,product_id" });
     if (error) throw error;
   }
+
   return rows.flatMap((row) => {
     const product = products.data?.find((candidate) => candidate.id === row.product_id);
     return product ? [{ slug: product.slug, quantity: row.quantity }] : [];
@@ -115,6 +147,7 @@ async function persistAccountCart(userId: string, items: CartLine[]): Promise<vo
     ? await supabase.from("products").select("id, slug").in("slug", slugs).eq("is_active", true)
     : { data: [], error: null };
   if (products.error) throw products.error;
+
   const rows = (products.data ?? []).flatMap((product) => {
     const line = items.find((item) => item.slug === product.slug);
     return line ? [{ cart_id: cartId, product_id: product.id, quantity: line.quantity }] : [];
@@ -127,13 +160,17 @@ async function persistAccountCart(userId: string, items: CartLine[]): Promise<vo
   if (existingError) throw existingError;
 
   const keepIds = new Set(rows.map((row) => row.product_id));
-  const removeIds = (existing ?? []).filter((row) => !keepIds.has(row.product_id)).map((row) => row.id);
+  const removeIds = (existing ?? [])
+    .filter((row) => !keepIds.has(row.product_id))
+    .map((row) => row.id);
   if (removeIds.length) {
     const { error } = await supabase.from("cart_items").delete().in("id", removeIds);
     if (error) throw error;
   }
   if (rows.length) {
-    const { error } = await supabase.from("cart_items").upsert(rows, { onConflict: "cart_id,product_id" });
+    const { error } = await supabase
+      .from("cart_items")
+      .upsert(rows, { onConflict: "cart_id,product_id" });
     if (error) throw error;
   }
 }
@@ -155,6 +192,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (event !== "SIGNED_IN" && event !== "SIGNED_OUT" && event !== "USER_UPDATED") return;
       setUser(session?.user ?? null);
       if (event === "SIGNED_OUT") {
+        if (typeof window !== "undefined") {
+          window.localStorage.removeItem(CART_STORAGE_KEY);
+          window.localStorage.removeItem(CART_OWNER_KEY);
+        }
         void queryClient.cancelQueries().then(() => queryClient.clear());
       } else {
         void queryClient.invalidateQueries();
@@ -170,6 +211,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     await queryClient.cancelQueries();
     queryClient.clear();
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem(CART_STORAGE_KEY);
+      window.localStorage.removeItem(CART_OWNER_KEY);
+    }
     const { error } = await supabase.auth.signOut();
     if (error) {
       toast.error("We couldn’t sign you out. Please try again.");
@@ -205,14 +250,23 @@ export function CartProvider({ children }: { children: ReactNode }) {
       syncedUserId.current = null;
       return;
     }
+    // Skip re-syncing if already hydrated for this exact user
+    if (syncedUserId.current === user.id) return;
 
     let cancelled = false;
-    syncedUserId.current = null;
-    void mergeAccountCart(user.id, latestItems.current)
-      .then((merged) => {
+    const storedOwner =
+      typeof window !== "undefined" ? window.localStorage.getItem(CART_OWNER_KEY) : null;
+    const shouldMergeGuestItems = storedOwner === "guest" && latestItems.current.length > 0;
+
+    void loadOrMergeAccountCart(user.id, latestItems.current, shouldMergeGuestItems)
+      .then((synced) => {
         if (cancelled) return;
         syncedUserId.current = user.id;
-        setItems(merged);
+        if (typeof window !== "undefined") {
+          window.localStorage.setItem(CART_OWNER_KEY, user.id);
+          window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(synced));
+        }
+        setItems(synced);
       })
       .catch(() => {
         toast.error("Your saved bag couldn’t be loaded. Your current bag is still here.");
@@ -224,9 +278,14 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }, [ready, user?.id]);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || typeof window === "undefined") return;
     window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(items));
-    if (!user || syncedUserId.current !== user.id) return;
+    if (!user) {
+      window.localStorage.setItem(CART_OWNER_KEY, "guest");
+      return;
+    }
+    if (syncedUserId.current !== user.id) return;
+    window.localStorage.setItem(CART_OWNER_KEY, user.id);
     void persistAccountCart(user.id, items).catch(() => {
       toast.error("Your bag is saved on this device, but cloud sync needs another try.");
     });
@@ -237,18 +296,21 @@ export function CartProvider({ children }: { children: ReactNode }) {
       toast.error("This item is currently out of stock.");
       return;
     }
+    const existing = latestItems.current.find((item) => item.slug === product.slug);
+    const nextQuantity = Math.min(99, (existing?.quantity ?? 0) + 1);
+    if (product.stock_qty !== null && nextQuantity > product.stock_qty) {
+      toast.error("The requested quantity is not available.");
+      return;
+    }
     setItems((current) => {
-      const existing = current.find((item) => item.slug === product.slug);
-      const nextQuantity = Math.min(99, (existing?.quantity ?? 0) + 1);
-      if (product.stock_qty !== null && nextQuantity > product.stock_qty) {
-        toast.error("The requested quantity is not available.");
-        return current;
-      }
-      toast.success("Added to your bag");
-      return existing
-        ? current.map((item) => (item.slug === product.slug ? { ...item, quantity: nextQuantity } : item))
+      const match = current.find((item) => item.slug === product.slug);
+      return match
+        ? current.map((item) =>
+            item.slug === product.slug ? { ...item, quantity: Math.min(99, match.quantity + 1) } : item,
+          )
         : [...current, { slug: product.slug, quantity: 1 }];
     });
+    toast.success("Added to your bag");
   }, []);
 
   const remove = useCallback((slug: string) => {
