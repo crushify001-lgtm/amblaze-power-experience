@@ -32,7 +32,6 @@ interface ActivatedWarranty {
 function WarrantyRegistrationPage() {
   const [orderNumber, setOrderNumber] = useState("");
   const [email, setEmail] = useState("");
-  const [trackingCode, setTrackingCode] = useState("");
   const [purchaseDate, setPurchaseDate] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [certificate, setCertificate] = useState<ActivatedWarranty | null>(null);
@@ -42,17 +41,16 @@ function WarrantyRegistrationPage() {
     event.preventDefault();
     const cleanedOrder = orderNumber.trim().toUpperCase();
     const cleanedEmail = email.trim().toLowerCase();
-    const cleanedTrackingCode = trackingCode.trim();
 
-    if (!cleanedOrder || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail) || !cleanedTrackingCode || !purchaseDate) {
-      toast.error("Please enter your Order Number, checkout Email, private tracking code, and Purchase Date.");
+    if (!cleanedOrder || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail) || !purchaseDate) {
+      toast.error("Please enter your Order Number, checkout Email, and Purchase Date.");
       return;
     }
 
     setSubmitting(true);
     try {
       const order = await lookupOrderByTrackingFn({
-        data: { orderNumber: cleanedOrder, email: cleanedEmail, trackingCode: cleanedTrackingCode },
+        data: { orderNumber: cleanedOrder, email: cleanedEmail },
       });
       setSubmitting(false);
 
@@ -90,7 +88,7 @@ function WarrantyRegistrationPage() {
       toast.success("1-Year AMBLAZE Replacement Warranty activated!");
     } catch {
       setSubmitting(false);
-      toast.error("Could not verify your order right now. Please try again.");
+      toast.error("Could not verify your order right now. Please check your Order Number and Email.");
     }
   }
 
@@ -195,10 +193,10 @@ function WarrantyRegistrationPage() {
               <Label htmlFor="warranty-order">Order Number *</Label>
               <Input
                 id="warranty-order"
-                className="h-11"
+                className="h-11 font-mono"
                 value={orderNumber}
                 onChange={(e) => setOrderNumber(e.target.value)}
-                placeholder="e.g. AMB-1001"
+                placeholder="e.g. AMB-7F9C2B14D8"
               />
             </div>
 
@@ -211,19 +209,6 @@ function WarrantyRegistrationPage() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
-              />
-            </div>
-
-            <div className="space-y-1.5 sm:col-span-2">
-              <Label htmlFor="warranty-tracking-code">Private Tracking Code *</Label>
-              <Input
-                id="warranty-tracking-code"
-                type="password"
-                autoComplete="off"
-                className="h-11 font-mono"
-                value={trackingCode}
-                onChange={(e) => setTrackingCode(e.target.value)}
-                placeholder="Enter the code shown after checkout"
               />
             </div>
 
