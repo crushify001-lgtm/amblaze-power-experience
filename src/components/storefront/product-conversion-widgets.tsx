@@ -528,7 +528,7 @@ export function ProductVerifiedTrustStrip() {
       <span className="inline-flex items-center gap-1">
         <ShieldCheck className="h-3.5 w-3.5 text-[#245FFF]" />{" "}
         <Link to="/warranty" className="underline hover:text-[#080D19]">
-          1-Year Digital Warranty
+          +3M Free Extended Warranty (6M Total)
         </Link>
       </span>
     </div>
