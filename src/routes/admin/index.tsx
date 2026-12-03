@@ -1,3 +1,4 @@
+```react
 import { useMemo, useState, type FormEvent } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -49,6 +50,8 @@ import type { Database, Json, Tables } from "@/integrations/supabase/types";
 import { formatPrice, settingText } from "@/lib/catalog";
 import { hasAdminMfaAssurance } from "@/lib/security-guards";
 import type { PromotionalBanner } from "@/components/storefront/top-banner-slider";
+import { AdminWarrantiesTab } from "@/components/admin/warranties-tab";
+import { adminUpdateDeliveredAtFn } from "@/lib/warranty.functions";
 
 export const Route = createFileRoute("/admin/")({
   head: () => ({
@@ -63,7 +66,15 @@ export const Route = createFileRoute("/admin/")({
 type OrderStatus = Database["public"]["Enums"]["order_status"];
 type DiscountType = Database["public"]["Enums"]["discount_type"];
 type StockFilter = "all" | "in-stock" | "low-stock" | "critical" | "out-of-stock";
-type AdminSection = "overview" | "products" | "orders" | "reviews" | "banners" | "coupons" | "activity";
+type AdminSection =
+  | "overview"
+  | "products"
+  | "orders"
+  | "warranties"
+  | "reviews"
+  | "banners"
+  | "coupons"
+  | "activity";
 type VaultStage = "credentials" | "mfa-enroll" | "mfa-verify" | "unlocked";
 
 const ORDER_STATUSES: readonly OrderStatus[] = [
@@ -104,6 +115,7 @@ type ReviewWithProduct = Tables<"reviews"> & {
 };
 
 type OrderWithItems = Tables<"orders"> & {
+  delivered_at?: string | null;
   order_items: Tables<"order_items">[];
   payments: Pick<Tables<"payments">, "id" | "gateway" | "gateway_reference" | "status">[];
 };
@@ -878,6 +890,31 @@ function UnlockedAdminConsole({
     await syncStorefront();
   }
 
+  async function updateOrderDeliveredAt(order: OrderWithItems, dateValue: string) {
+    if (!dateValue) return;
+    setBusyKey(`delivered-${order.id}`);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) {
+        toast.error("Admin session expired. Please sign in again.");
+        return;
+      }
+      const isoDate = new Date(`${dateValue}T12:00:00.000Z`).toISOString();
+      const res = await adminUpdateDeliveredAtFn({
+        data: { accessToken: token, orderId: order.id, deliveredAt: isoDate },
+      });
+      if (!res.ok) {
+        toast.error(res.error ?? "Could not update delivery date.");
+        return;
+      }
+      toast.success(`Delivery date updated for ${order.order_number}.`);
+      await syncStorefront();
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
   async function toggleReview(review: ReviewWithProduct, next: boolean) {
     setBusyKey(`rev-${review.id}`);
     const { error } = await supabase
@@ -1045,6 +1082,7 @@ function UnlockedAdminConsole({
     { id: "overview", label: "Overview", icon: LayoutDashboard },
     { id: "products", label: "Inventory", icon: Package, badge: criticalOrLowStock || undefined },
     { id: "orders", label: "Orders", icon: ShoppingBag, badge: activeOrdersCount || undefined },
+    { id: "warranties", label: "Warranties", icon: ShieldCheck },
     { id: "reviews", label: "Reviews", icon: MessageSquare, badge: pendingReviewsCount || undefined },
     { id: "banners", label: "Banners & Copy", icon: Megaphone },
     { id: "coupons", label: "Coupons", icon: Tag },
@@ -1536,6 +1574,27 @@ function UnlockedAdminConsole({
                       </div>
                     </div>
 
+                    {order.status === "delivered" && (
+                      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-3.5 py-2 text-xs text-slate-300">
+                        <span className="font-semibold text-emerald-300">Delivered Date:</span>
+                        <input
+                          type="date"
+                          aria-label={`Delivered date for ${order.order_number}`}
+                          defaultValue={
+                            order.delivered_at
+                              ? new Date(order.delivered_at).toISOString().slice(0, 10)
+                              : ""
+                          }
+                          disabled={busyKey === `delivered-${order.id}`}
+                          onChange={(e) => void updateOrderDeliveredAt(order, e.target.value)}
+                          className="h-8 rounded-lg border border-white/15 bg-[#060A13] px-2.5 text-xs text-white"
+                        />
+                        <span className="text-[11px] text-slate-400">
+                          (Controls the 7-day return window &amp; +3M warranty unlock date)
+                        </span>
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                       <div className="rounded-xl border border-white/5 bg-[#060A13] px-4 py-3 text-xs text-slate-300">
                         <p className="mb-1 flex items-center gap-1.5 font-semibold text-white">
@@ -1588,6 +1647,9 @@ function UnlockedAdminConsole({
               )}
             </div>
           )}
+
+          {/* WARRANTIES WORKSPACE */}
+          {section === "warranties" && <AdminWarrantiesTab />}
 
           {/* REVIEWS MODERATION */}
           {section === "reviews" && (
@@ -2135,3 +2197,4 @@ function UnlockedAdminConsole({
     </main>
   );
 }
+```
