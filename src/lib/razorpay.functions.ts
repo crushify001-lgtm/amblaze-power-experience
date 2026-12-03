@@ -64,6 +64,46 @@ export interface LookupTrackingResult {
   }>;
 }
 
+export interface RecordGuestEmailDecisionInput {
+  email: string;
+  decision: "confirmed" | "denied";
+  accessToken?: string | null;
+}
+
+export interface CheckGuestEmailVerificationInput {
+  email: string;
+}
+
+export interface CheckGuestEmailVerificationResult {
+  verified: boolean;
+  denied: boolean;
+}
+
+interface GuestEmailVerificationRow {
+  email: string;
+  status: "verified" | "denied";
+  verified_at: string;
+  expires_at: string;
+}
+
+interface GuestVerificationTableClient {
+  from: (table: "guest_email_verifications") => {
+    upsert: (
+      row: GuestEmailVerificationRow,
+      opts: { onConflict: string },
+    ) => Promise<{ error: { message: string } | null }>;
+    select: (columns: string) => {
+      eq: (col: string, val: string) => {
+        maybeSingle: () => Promise<{
+          data: GuestEmailVerificationRow | null;
+          error: { message: string } | null;
+        }>;
+      };
+    };
+  };
+}
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const GATEWAY_BASE_URL = "https://connector-gateway.lovable.dev/razorpay";
 
 function getServerEnv(key: string): string {
@@ -137,6 +177,76 @@ async function sendOwnerOrderAlert(payload: {
   }
 }
 
+export const recordGuestEmailDecisionFn = createServerFn({ method: "POST" })
+  .inputValidator((data: RecordGuestEmailDecisionInput) => data)
+  .handler(async ({ data }): Promise<{ ok: boolean }> => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    let targetEmail = data.email.trim().toLowerCase();
+    if (data.accessToken && data.accessToken.trim()) {
+      const { data: userData } = await supabaseAdmin.auth.getUser(data.accessToken.trim());
+      if (userData.user?.email) {
+        targetEmail = userData.user.email.trim().toLowerCase();
+      }
+    }
+
+    if (!EMAIL_REGEX.test(targetEmail)) {
+      throw new Error("Invalid email address.");
+    }
+
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 60 * 60 * 1000); // 1-hour expiry
+    const db = supabaseAdmin as unknown as GuestVerificationTableClient;
+
+    const { error } = await db.from("guest_email_verifications").upsert(
+      {
+        email: targetEmail,
+        status: data.decision === "confirmed" ? "verified" : "denied",
+        verified_at: now.toISOString(),
+        expires_at: expiresAt.toISOString(),
+      },
+      { onConflict: "email" },
+    );
+
+    if (error) {
+      throw new Error(`Could not save email verification status: ${error.message}`);
+    }
+
+    return { ok: true };
+  });
+
+export const checkGuestEmailVerificationFn = createServerFn({ method: "POST" })
+  .inputValidator((data: CheckGuestEmailVerificationInput) => data)
+  .handler(async ({ data }): Promise<CheckGuestEmailVerificationResult> => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const cleanedEmail = data.email.trim().toLowerCase();
+    if (!EMAIL_REGEX.test(cleanedEmail)) {
+      return { verified: false, denied: false };
+    }
+
+    const db = supabaseAdmin as unknown as GuestVerificationTableClient;
+    const { data: row, error } = await db
+      .from("guest_email_verifications")
+      .select("email, status, verified_at, expires_at")
+      .eq("email", cleanedEmail)
+      .maybeSingle();
+
+    if (error || !row) {
+      return { verified: false, denied: false };
+    }
+
+    const isExpired = new Date(row.expires_at).getTime() <= Date.now();
+    if (isExpired) {
+      return { verified: false, denied: false };
+    }
+
+    return {
+      verified: row.status === "verified",
+      denied: row.status === "denied",
+    };
+  });
+
 export const createRazorpayOrderFn = createServerFn({ method: "POST" })
   .inputValidator((data: CreateRazorpayOrderInput) => data)
   .handler(async ({ data }): Promise<CreateRazorpayOrderResult> => {
@@ -159,7 +269,7 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
     }
 
     const customerEmail = (data.customer.email.trim() || verifiedUserEmail).toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
+    if (!EMAIL_REGEX.test(customerEmail)) {
       throw new Error("A verified email address is required to place an order.");
     }
 
