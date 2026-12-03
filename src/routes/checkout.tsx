@@ -1,7 +1,30 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { ArrowLeft, CheckCircle2, Lock, ShieldCheck, Tag, X } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  Copy,
+  Loader2,
+  Lock,
+  Mail,
+  MapPin,
+  PackageSearch,
+  ShieldCheck,
+  Tag,
+  Truck,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,6 +37,9 @@ import { createRazorpayOrderFn, verifyRazorpayPaymentFn } from "@/lib/razorpay.f
 import { useAuth, useCart } from "@/components/storefront/app-context";
 
 const COUPON_STORAGE_KEY = "amblaze.coupon.v1";
+const OTP_COOLDOWN_KEY = "amblaze_otp_cooldown_expires_at";
+const OTP_COOLDOWN_SECONDS = 180;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const Route = createFileRoute("/checkout")({
   loader: async ({ context }) => {
@@ -75,6 +101,22 @@ function loadRazorpayScript(): Promise<boolean> {
   });
 }
 
+function formatCountdown(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
+function getEstimatedDaysForPin(pin: string): string {
+  const prefix = pin.slice(0, 2);
+  if (["11", "20"].includes(prefix)) return "1–2 business days";
+  if (["12", "30", "38", "40", "41", "50", "56", "60", "70"].includes(prefix)) {
+    return "2–3 business days";
+  }
+  if (["78", "79", "18", "19"].includes(prefix)) return "4–6 business days";
+  return "3–5 business days";
+}
+
 interface CheckoutFormState {
   fullName: string;
   email: string;
@@ -84,6 +126,13 @@ interface CheckoutFormState {
   state: string;
   pinCode: string;
   deliveryNotes: string;
+}
+
+interface ConfirmedOrderSummary {
+  orderNumber: string;
+  email: string;
+  destination: string;
+  totalPaid: number;
 }
 
 type CheckoutErrors = Partial<Record<keyof CheckoutFormState, string>>;
@@ -105,17 +154,70 @@ function CheckoutPage() {
   });
   const [errors, setErrors] = useState<CheckoutErrors>({});
   const [submitting, setSubmitting] = useState(false);
-  const [confirmedOrderNumber, setConfirmedOrderNumber] = useState<string | null>(null);
+  const [confirmedOrder, setConfirmedOrder] = useState<ConfirmedOrderSummary | null>(null);
+  const [copiedOrder, setCopiedOrder] = useState(false);
 
+  // Guest Email OTP State
+  const [guestEmailVerified, setGuestEmailVerified] = useState(false);
+  const [otpSent, setOtpSent] = useState(false);
+  const [sendingOtp, setSendingOtp] = useState(false);
+  const [verifyingOtp, setVerifyingOtp] = useState(false);
+  const [otpDigits, setOtpDigits] = useState<string[]>(["", "", "", "", "", ""]);
+  const [otpError, setOtpError] = useState<string | null>(null);
+  const [otpShake, setOtpShake] = useState(false);
+  const [cooldownLeft, setCooldownLeft] = useState(0);
+
+  const otpInputRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const fullNameInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Pincode Auto-Fill State
+  const [lookingUpPin, setLookingUpPin] = useState(false);
+  const [pinDeliveryHint, setPinDeliveryHint] = useState<string | null>(null);
+
+  // Coupon State
   const [couponInput, setCouponInput] = useState("");
   const [appliedCoupon, setAppliedCoupon] = useState<Tables<"coupons"> | null>(null);
   const [checkingCoupon, setCheckingCoupon] = useState(false);
 
+  const isEmailVerified = Boolean(user?.email) || guestEmailVerified;
+  const isEmailValid = EMAIL_REGEX.test(form.email.trim());
+
+  // Sync authenticated user email
   useEffect(() => {
     if (user?.email) {
-      setForm((prev) => ({ ...prev, email: prev.email || user.email || "" }));
+      setForm((prev) => ({ ...prev, email: user.email ?? prev.email }));
     }
   }, [user?.email]);
+
+  // Restore persisted 3-minute OTP cooldown across tab refreshes
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const raw = window.sessionStorage.getItem(OTP_COOLDOWN_KEY);
+    if (!raw) return;
+    const expiresAt = Number(raw);
+    if (Number.isFinite(expiresAt) && expiresAt > Date.now()) {
+      setCooldownLeft(Math.ceil((expiresAt - Date.now()) / 1000));
+    } else {
+      window.sessionStorage.removeItem(OTP_COOLDOWN_KEY);
+    }
+  }, []);
+
+  // Tick OTP cooldown timer every second
+  useEffect(() => {
+    if (cooldownLeft <= 0) return;
+    const timer = window.setInterval(() => {
+      setCooldownLeft((prev) => {
+        if (prev <= 1) {
+          if (typeof window !== "undefined") {
+            window.sessionStorage.removeItem(OTP_COOLDOWN_KEY);
+          }
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldownLeft]);
 
   const savedAddressesQuery = useQuery({
     queryKey: ["checkout-addresses", user?.id],
@@ -167,6 +269,55 @@ function CheckoutPage() {
       });
   }, []);
 
+  // Auto-fill City & State when a 6-digit Indian pincode is entered
+  useEffect(() => {
+    const pin = form.pinCode.trim();
+    if (!/^[1-9]\d{5}$/.test(pin)) {
+      setPinDeliveryHint(null);
+      return;
+    }
+
+    let cancelled = false;
+    setLookingUpPin(true);
+
+    void fetch(`https://api.postalpincode.in/pincode/${pin}`)
+      .then((res) => res.json())
+      .then((json: unknown) => {
+        if (cancelled) return;
+        const first = Array.isArray(json) ? (json[0] as { Status?: string; PostOffice?: Array<{ District?: string; State?: string }> }) : null;
+        const office = first?.Status === "Success" ? first.PostOffice?.[0] : null;
+        const days = getEstimatedDaysForPin(pin);
+        if (office?.District && office?.State) {
+          setForm((prev) => ({
+            ...prev,
+            city: office.District ?? prev.city,
+            state: office.State ?? prev.state,
+          }));
+          setErrors((prev) => {
+            const next = { ...prev };
+            delete next.city;
+            delete next.state;
+            return next;
+          });
+          setPinDeliveryHint(`Estimated delivery to ${office.District} (${pin}): ${days} • Free Shipping`);
+        } else {
+          setPinDeliveryHint(`Estimated delivery to PIN ${pin}: ${days} • Free Shipping`);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPinDeliveryHint(`Estimated delivery to PIN ${pin}: ${getEstimatedDaysForPin(pin)} • Free Shipping`);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLookingUpPin(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [form.pinCode]);
+
   const lines = useMemo(
     () =>
       items.flatMap((line) => {
@@ -193,6 +344,125 @@ function CheckoutPage() {
       delete next[key];
       return next;
     });
+  }
+
+  async function handleSendOtp() {
+    const cleanedEmail = form.email.trim().toLowerCase();
+    if (!EMAIL_REGEX.test(cleanedEmail) || cooldownLeft > 0 || sendingOtp) {
+      return;
+    }
+
+    setSendingOtp(true);
+    setOtpError(null);
+    const { error } = await supabase.auth.signInWithOtp({
+      email: cleanedEmail,
+      options: { shouldCreateUser: true },
+    });
+    setSendingOtp(false);
+
+    if (error) {
+      toast.error(error.message || "Could not send verification code. Please try again.");
+      return;
+    }
+
+    const expiresAt = Date.now() + OTP_COOLDOWN_SECONDS * 1000;
+    if (typeof window !== "undefined") {
+      window.sessionStorage.setItem(OTP_COOLDOWN_KEY, String(expiresAt));
+    }
+    setCooldownLeft(OTP_COOLDOWN_SECONDS);
+    setOtpSent(true);
+    setOtpDigits(["", "", "", "", "", ""]);
+    toast.success(`Verification code sent to ${cleanedEmail}. Please check your inbox.`);
+    window.setTimeout(() => {
+      otpInputRefs.current[0]?.focus();
+    }, 60);
+  }
+
+  const verifyOtpCode = useCallback(
+    async (token: string) => {
+      const cleanedEmail = form.email.trim().toLowerCase();
+      if (token.length !== 6 || verifyingOtp) return;
+
+      setVerifyingOtp(true);
+      setOtpError(null);
+
+      const { error } = await supabase.auth.verifyOtp({
+        email: cleanedEmail,
+        token,
+        type: "email",
+      });
+      setVerifyingOtp(false);
+
+      if (error) {
+        setOtpShake(true);
+        setOtpDigits(["", "", "", "", "", ""]);
+        setOtpError("Invalid or expired verification code. Please try again.");
+        toast.error("Invalid or expired verification code. Please try again.");
+        window.setTimeout(() => {
+          setOtpShake(false);
+          otpInputRefs.current[0]?.focus();
+        }, 420);
+        return;
+      }
+
+      setGuestEmailVerified(true);
+      setOtpSent(false);
+      setOtpError(null);
+      toast.success("Email verified! You can now complete your delivery details.");
+      window.setTimeout(() => {
+        fullNameInputRef.current?.focus();
+      }, 100);
+    },
+    [form.email, verifyingOtp],
+  );
+
+  function handleOtpChange(index: number, rawValue: string) {
+    const digit = rawValue.replace(/\D/g, "").slice(-1);
+    const next = [...otpDigits];
+    next[index] = digit;
+    setOtpDigits(next);
+    setOtpError(null);
+
+    if (digit && index < 5) {
+      otpInputRefs.current[index + 1]?.focus();
+    }
+
+    const joined = next.join("");
+    if (joined.length === 6) {
+      void verifyOtpCode(joined);
+    }
+  }
+
+  function handleOtpKeyDown(index: number, e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "Backspace" && !otpDigits[index] && index > 0) {
+      otpInputRefs.current[index - 1]?.focus();
+    }
+  }
+
+  function handleOtpPaste(e: ClipboardEvent<HTMLInputElement>) {
+    const pasted = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 6);
+    if (!pasted) return;
+    e.preventDefault();
+    const next = ["", "", "", "", "", ""];
+    for (let i = 0; i < pasted.length; i += 1) {
+      next[i] = pasted[i] ?? "";
+    }
+    setOtpDigits(next);
+    setOtpError(null);
+    const focusIdx = Math.min(5, pasted.length);
+    otpInputRefs.current[focusIdx]?.focus();
+    if (pasted.length === 6) {
+      void verifyOtpCode(pasted);
+    }
+  }
+
+  function handleChangeVerifiedEmail() {
+    const ok = window.confirm("Changing your email will require re-verification. Continue?");
+    if (!ok) return;
+    setGuestEmailVerified(false);
+    setOtpSent(false);
+    setOtpDigits(["", "", "", "", "", ""]);
+    setOtpError(null);
   }
 
   async function applyCoupon(event: FormEvent<HTMLFormElement>) {
@@ -254,7 +524,7 @@ function CheckoutPage() {
   function validate(): CheckoutErrors {
     const next: CheckoutErrors = {};
     if (!form.fullName.trim()) next.fullName = "Full name is required.";
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
+    if (!EMAIL_REGEX.test(form.email.trim())) {
       next.email = "Enter a valid email address.";
     }
     if (!/^[0-9+\-\s]{10,15}$/.test(form.phone.trim())) {
@@ -271,6 +541,10 @@ function CheckoutPage() {
 
   async function handleRazorpayCheckout(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!isEmailVerified) {
+      toast.error("Please verify your email address before proceeding to payment.");
+      return;
+    }
     if (lines.length === 0) {
       toast.error("Your bag is empty.");
       return;
@@ -305,6 +579,10 @@ function CheckoutPage() {
         },
       });
 
+      const snapshotDestination = `${form.city.trim()}, ${form.state.trim()} — ${form.pinCode.trim()}`;
+      const snapshotEmail = form.email.trim().toLowerCase();
+      const snapshotTotal = grandTotal;
+
       const rzp = new window.Razorpay({
         key: orderData.keyId,
         amount: orderData.amountPaise,
@@ -314,7 +592,7 @@ function CheckoutPage() {
         order_id: orderData.razorpayOrderId,
         prefill: {
           name: form.fullName.trim(),
-          email: form.email.trim(),
+          email: snapshotEmail,
           contact: form.phone.trim(),
         },
         theme: { color: "#080D19" },
@@ -325,7 +603,6 @@ function CheckoutPage() {
               razorpay_order_id: response.razorpay_order_id,
               razorpay_payment_id: response.razorpay_payment_id,
               razorpay_signature: response.razorpay_signature,
-              confirmationToken: orderData.confirmationToken,
             },
           })
             .then((result) => {
@@ -340,7 +617,12 @@ function CheckoutPage() {
               if (typeof window !== "undefined") {
                 window.sessionStorage.removeItem(COUPON_STORAGE_KEY);
               }
-              setConfirmedOrderNumber(orderData.orderNumber);
+              setConfirmedOrder({
+                orderNumber: orderData.orderNumber,
+                email: snapshotEmail,
+                destination: snapshotDestination,
+                totalPaid: snapshotTotal,
+              });
               toast.success(`Payment verified! Order ${orderData.orderNumber} placed.`);
             })
             .catch((err: unknown) => {
@@ -369,27 +651,92 @@ function CheckoutPage() {
     }
   }
 
-  if (confirmedOrderNumber) {
+  function handleCopyOrderNumber(orderNum: string) {
+    void navigator.clipboard?.writeText(orderNum);
+    setCopiedOrder(true);
+    toast.success("Order number copied to clipboard!");
+    window.setTimeout(() => setCopiedOrder(false), 2500);
+  }
+
+  // Upgraded "Save Your Order Number" Confirmation Screen
+  if (confirmedOrder) {
+    const trackUrl = `/track-order?order=${encodeURIComponent(confirmedOrder.orderNumber)}&email=${encodeURIComponent(confirmedOrder.email)}`;
     return (
-      <main className="mx-auto w-full max-w-[680px] px-4 py-12 text-center sm:px-6 sm:py-16">
-        <div className="rounded-3xl border border-border bg-white p-7 shadow-sm sm:p-10">
+      <main className="mx-auto w-full max-w-[680px] px-4 py-12 sm:px-6 sm:py-16">
+        <div className="rounded-3xl border border-border bg-white p-6 text-center shadow-sm sm:p-10">
           <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
             <CheckCircle2 className="h-8 w-8" />
           </div>
           <p className="eyebrow">AMBLAZE / PAYMENT VERIFIED</p>
-          <h1 className="text-2xl font-bold text-[#080D19] sm:text-3xl">Order Placed!</h1>
+          <h1 className="text-2xl font-bold text-[#080D19] sm:text-3xl">Order Confirmed!</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            Your payment has been captured and verified via Razorpay. Order reference:{" "}
-            <strong className="text-[#080D19]">{confirmedOrderNumber}</strong>
+            Your payment has been captured and verified via Razorpay.
           </p>
+
+          {/* Highlighted Order Card + 1-Click Copy */}
+          <div className="mt-6 rounded-2xl border border-[#245FFF]/25 bg-[#080D19] p-5 text-white">
+            <p className="text-[11px] font-semibold uppercase tracking-widest text-slate-300">
+              Your Order Number
+            </p>
+            <div className="mt-2 flex flex-wrap items-center justify-center gap-3">
+              <span className="font-mono text-xl font-bold tracking-wider text-white sm:text-2xl">
+                {confirmedOrder.orderNumber}
+              </span>
+              <button
+                type="button"
+                onClick={() => handleCopyOrderNumber(confirmedOrder.orderNumber)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/15 px-3.5 text-xs font-semibold text-white transition hover:bg-white/25"
+              >
+                {copiedOrder ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-400" /> Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" /> Copy
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Friendly Save Reminder Banner */}
+          <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-left text-xs leading-relaxed text-amber-950">
+            <strong>Please save this order number.</strong> You will need your Order Number and
+            Email (<strong>{confirmedOrder.email}</strong>) to track your package delivery.
+          </div>
+
+          {/* Quick Order Summary */}
+          <div className="mt-5 grid grid-cols-1 gap-3 rounded-2xl border border-border bg-[#f5f7fc] p-4 text-left text-xs sm:grid-cols-2">
+            <div className="flex items-start gap-2.5">
+              <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#245FFF]" />
+              <div>
+                <p className="font-semibold text-[#080D19]">Shipping Destination</p>
+                <p className="mt-0.5 text-muted-foreground">{confirmedOrder.destination}</p>
+              </div>
+            </div>
+            <div className="flex items-start gap-2.5">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+              <div>
+                <p className="font-semibold text-[#080D19]">Total Paid (Razorpay)</p>
+                <p className="mt-0.5 font-bold text-[#080D19]">
+                  {formatPrice(confirmedOrder.totalPaid)}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Direct Pre-filled Track Order Now + Continue Shopping */}
           <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
-            {user ? (
-              <Button asChild className="h-11 rounded-full bg-[#080D19] px-6 text-white">
+            <a
+              href={trackUrl}
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[#FF6538] px-6 text-sm font-semibold text-white transition hover:bg-[#FF8A54]"
+            >
+              <PackageSearch className="h-4 w-4" /> Track Order Now
+            </a>
+            {user && (
+              <Button asChild variant="outline" className="h-11 rounded-full px-6">
                 <Link to="/account/orders">View Your Orders</Link>
-              </Button>
-            ) : (
-              <Button asChild className="h-11 rounded-full bg-[#080D19] px-6 text-white">
-                <Link to="/track-order">Track Your Order</Link>
               </Button>
             )}
             <Button asChild variant="outline" className="h-11 rounded-full px-6">
@@ -412,7 +759,7 @@ function CheckoutPage() {
             Delivery &amp; Payment
           </h1>
         </div>
-        <Link to="/cart" className="text-link min-h-[44px] inline-flex items-center">
+        <Link to="/cart" className="text-link inline-flex min-h-[44px] items-center">
           <ArrowLeft className="h-4 w-4" /> Back to bag
         </Link>
       </div>
@@ -432,128 +779,247 @@ function CheckoutPage() {
           <form
             onSubmit={(event) => void handleRazorpayCheckout(event)}
             noValidate
-            className="space-y-5 rounded-2xl border border-border bg-white p-5 sm:p-6 lg:col-span-7"
+            className="space-y-6 rounded-2xl border border-border bg-white p-5 sm:p-6 lg:col-span-7"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-[#080D19] sm:text-lg">Shipping Address</h2>
-              {user ? (
-                <span className="text-xs text-muted-foreground">Signed in as {user.email}</span>
-              ) : (
-                <Link to="/account" className="text-xs font-semibold text-[#245FFF] hover:underline">
-                  Have an account? Sign in
-                </Link>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label htmlFor="checkout-name">Full Name *</Label>
-                <Input
-                  id="checkout-name"
-                  className="h-11"
-                  value={form.fullName}
-                  onChange={(e) => updateField("fullName", e.target.value)}
-                  placeholder="Your full name"
-                  aria-invalid={Boolean(errors.fullName)}
-                />
-                {errors.fullName && <p className="text-xs text-destructive">{errors.fullName}</p>}
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="checkout-email">Email *</Label>
-                <Input
-                  id="checkout-email"
-                  type="email"
-                  className="h-11"
-                  value={form.email}
-                  onChange={(e) => updateField("email", e.target.value)}
-                  placeholder="you@example.com"
-                  aria-invalid={Boolean(errors.email)}
-                />
-                {errors.email && <p className="text-xs text-destructive">{errors.email}</p>}
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="checkout-phone">Phone Number *</Label>
-                <Input
-                  id="checkout-phone"
-                  type="tel"
-                  className="h-11"
-                  value={form.phone}
-                  onChange={(e) => updateField("phone", e.target.value)}
-                  placeholder="+91 98765 43210"
-                  aria-invalid={Boolean(errors.phone)}
-                />
-                {errors.phone && <p className="text-xs text-destructive">{errors.phone}</p>}
-              </div>
-
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label htmlFor="checkout-street">Street Address *</Label>
-                <Input
-                  id="checkout-street"
-                  className="h-11"
-                  value={form.streetAddress}
-                  onChange={(e) => updateField("streetAddress", e.target.value)}
-                  placeholder="House/Flat no., Street, Locality"
-                  aria-invalid={Boolean(errors.streetAddress)}
-                />
-                {errors.streetAddress && (
-                  <p className="text-xs text-destructive">{errors.streetAddress}</p>
+            {/* Step 1: Contact Email Verification Gate */}
+            <div className="rounded-2xl border border-slate-200 bg-[#080D19]/[0.02] p-4 sm:p-5">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Mail className="h-4 w-4 text-[#245FFF]" />
+                  <h2 className="text-sm font-bold text-[#080D19] sm:text-base">
+                    Contact &amp; Email Verification
+                  </h2>
+                </div>
+                {user ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+                    <Check className="h-3.5 w-3.5" /> Verified Account
+                  </span>
+                ) : guestEmailVerified ? (
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+                      <Check className="h-3.5 w-3.5" /> Email Verified
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleChangeVerifiedEmail}
+                      className="text-xs font-medium text-[#245FFF] hover:underline"
+                    >
+                      Change email
+                    </button>
+                  </div>
+                ) : (
+                  <Link to="/account" className="text-xs font-semibold text-[#245FFF] hover:underline">
+                    Have an account? Sign in
+                  </Link>
                 )}
               </div>
 
-              <div className="space-y-1.5">
-                <Label htmlFor="checkout-city">City *</Label>
-                <Input
-                  id="checkout-city"
-                  className="h-11"
-                  value={form.city}
-                  onChange={(e) => updateField("city", e.target.value)}
-                  placeholder="City"
-                  aria-invalid={Boolean(errors.city)}
-                />
-                {errors.city && <p className="text-xs text-destructive">{errors.city}</p>}
-              </div>
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-end">
+                <div className="flex-1 space-y-1.5">
+                  <Label htmlFor="checkout-email">Email Address *</Label>
+                  <Input
+                    id="checkout-email"
+                    type="email"
+                    className="h-11 bg-white"
+                    value={form.email}
+                    disabled={isEmailVerified}
+                    onChange={(e) => updateField("email", e.target.value)}
+                    placeholder="you@example.com"
+                    aria-invalid={Boolean(errors.email)}
+                  />
+                </div>
 
-              <div className="space-y-1.5">
-                <Label htmlFor="checkout-state">State *</Label>
-                <Input
-                  id="checkout-state"
-                  className="h-11"
-                  value={form.state}
-                  onChange={(e) => updateField("state", e.target.value)}
-                  placeholder="State"
-                  aria-invalid={Boolean(errors.state)}
-                />
-                {errors.state && <p className="text-xs text-destructive">{errors.state}</p>}
+                {!isEmailVerified && (
+                  <Button
+                    type="button"
+                    disabled={!isEmailValid || sendingOtp || cooldownLeft > 0}
+                    onClick={() => void handleSendOtp()}
+                    className="h-11 shrink-0 rounded-full bg-[#080D19] px-5 text-xs font-semibold text-white hover:bg-[#101A2D] disabled:opacity-50"
+                  >
+                    {sendingOtp ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Sending code...
+                      </>
+                    ) : cooldownLeft > 0 ? (
+                      `Resend in ${formatCountdown(cooldownLeft)}`
+                    ) : otpSent ? (
+                      "Resend Code"
+                    ) : (
+                      "Send Verification Code"
+                    )}
+                  </Button>
+                )}
               </div>
+              {errors.email && <p className="mt-1.5 text-xs text-destructive">{errors.email}</p>}
 
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label htmlFor="checkout-pin">6-Digit PIN Code *</Label>
-                <Input
-                  id="checkout-pin"
-                  className="h-11"
-                  inputMode="numeric"
-                  maxLength={6}
-                  value={form.pinCode}
-                  onChange={(e) => updateField("pinCode", e.target.value.replace(/\D/g, ""))}
-                  placeholder="e.g. 201310"
-                  aria-invalid={Boolean(errors.pinCode)}
-                />
-                {errors.pinCode && <p className="text-xs text-destructive">{errors.pinCode}</p>}
-              </div>
+              {!isEmailVerified && !otpSent && (
+                <p className="mt-2.5 text-xs text-muted-foreground">
+                  Please verify your email address to unlock shipping details and place your order.
+                </p>
+              )}
 
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label htmlFor="checkout-notes">Delivery Notes (Optional)</Label>
-                <Textarea
-                  id="checkout-notes"
-                  value={form.deliveryNotes}
-                  onChange={(e) => updateField("deliveryNotes", e.target.value)}
-                  placeholder="Landmark or gate instructions"
-                  rows={2}
-                />
-              </div>
+              {/* 6-Digit OTP Input Boxes */}
+              {!isEmailVerified && otpSent && (
+                <div className="mt-4 space-y-3 border-t border-slate-200 pt-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-[#080D19]">
+                      Enter the 6-digit verification code sent to {form.email.trim()}
+                    </p>
+                    {verifyingOtp && (
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-[#245FFF]">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Verifying code...
+                      </span>
+                    )}
+                  </div>
+
+                  <div
+                    className={`flex items-center gap-2 transition-transform ${
+                      otpShake ? "animate-bounce" : ""
+                    }`}
+                  >
+                    {otpDigits.map((digit, idx) => (
+                      <input
+                        key={idx}
+                        ref={(el) => {
+                          otpInputRefs.current[idx] = el;
+                        }}
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={1}
+                        value={digit}
+                        disabled={verifyingOtp}
+                        aria-label={`Verification digit ${idx + 1}`}
+                        onChange={(e) => handleOtpChange(idx, e.target.value)}
+                        onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                        onPaste={handleOtpPaste}
+                        className="h-12 w-11 rounded-xl border border-slate-300 bg-white text-center font-mono text-lg font-bold text-[#080D19] outline-none transition focus:border-[#245FFF] focus:ring-2 focus:ring-[#245FFF]/20 sm:w-12"
+                      />
+                    ))}
+                  </div>
+
+                  {otpError && <p className="text-xs font-medium text-red-600">{otpError}</p>}
+                </div>
+              )}
             </div>
+
+            {/* Step 2: Shipping Address (Locked until email verified) */}
+            <fieldset
+              disabled={!isEmailVerified}
+              className={`space-y-4 transition-opacity ${
+                isEmailVerified ? "opacity-100" : "pointer-events-none opacity-55"
+              }`}
+            >
+              <h2 className="text-base font-bold text-[#080D19] sm:text-lg">Shipping Address</h2>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor="checkout-name">Full Name *</Label>
+                  <Input
+                    ref={fullNameInputRef}
+                    id="checkout-name"
+                    className="h-11"
+                    value={form.fullName}
+                    onChange={(e) => updateField("fullName", e.target.value)}
+                    placeholder="Your full name"
+                    aria-invalid={Boolean(errors.fullName)}
+                  />
+                  {errors.fullName && <p className="text-xs text-destructive">{errors.fullName}</p>}
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="checkout-phone">Phone Number *</Label>
+                  <Input
+                    id="checkout-phone"
+                    type="tel"
+                    className="h-11"
+                    value={form.phone}
+                    onChange={(e) => updateField("phone", e.target.value)}
+                    placeholder="+91 98765 43210"
+                    aria-invalid={Boolean(errors.phone)}
+                  />
+                  {errors.phone && <p className="text-xs text-destructive">{errors.phone}</p>}
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="checkout-pin">6-Digit PIN Code * (Auto-fills City &amp; State)</Label>
+                  <div className="relative">
+                    <Input
+                      id="checkout-pin"
+                      className="h-11"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={form.pinCode}
+                      onChange={(e) => updateField("pinCode", e.target.value.replace(/\D/g, ""))}
+                      placeholder="e.g. 400001"
+                      aria-invalid={Boolean(errors.pinCode)}
+                    />
+                    {lookingUpPin && (
+                      <Loader2 className="absolute right-3 top-3.5 h-4 w-4 animate-spin text-[#245FFF]" />
+                    )}
+                  </div>
+                  {errors.pinCode && <p className="text-xs text-destructive">{errors.pinCode}</p>}
+                </div>
+
+                {pinDeliveryHint && (
+                  <div className="flex items-center gap-2 rounded-xl bg-emerald-50/90 px-3.5 py-2.5 text-xs font-medium text-emerald-800 sm:col-span-2">
+                    <Truck className="h-4 w-4 shrink-0" />
+                    <span>{pinDeliveryHint}</span>
+                  </div>
+                )}
+
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor="checkout-street">Street Address *</Label>
+                  <Input
+                    id="checkout-street"
+                    className="h-11"
+                    value={form.streetAddress}
+                    onChange={(e) => updateField("streetAddress", e.target.value)}
+                    placeholder="House/Flat no., Street, Locality"
+                    aria-invalid={Boolean(errors.streetAddress)}
+                  />
+                  {errors.streetAddress && (
+                    <p className="text-xs text-destructive">{errors.streetAddress}</p>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="checkout-city">City *</Label>
+                  <Input
+                    id="checkout-city"
+                    className="h-11"
+                    value={form.city}
+                    onChange={(e) => updateField("city", e.target.value)}
+                    placeholder="City"
+                    aria-invalid={Boolean(errors.city)}
+                  />
+                  {errors.city && <p className="text-xs text-destructive">{errors.city}</p>}
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="checkout-state">State *</Label>
+                  <Input
+                    id="checkout-state"
+                    className="h-11"
+                    value={form.state}
+                    onChange={(e) => updateField("state", e.target.value)}
+                    placeholder="State"
+                    aria-invalid={Boolean(errors.state)}
+                  />
+                  {errors.state && <p className="text-xs text-destructive">{errors.state}</p>}
+                </div>
+
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor="checkout-notes">Delivery Notes (Optional)</Label>
+                  <Textarea
+                    id="checkout-notes"
+                    value={form.deliveryNotes}
+                    onChange={(e) => updateField("deliveryNotes", e.target.value)}
+                    placeholder="Landmark or gate instructions"
+                    rows={2}
+                  />
+                </div>
+              </div>
+            </fieldset>
 
             <div className="flex items-start gap-2.5 rounded-xl bg-[#f5f7fc] p-4 text-xs leading-relaxed text-muted-foreground">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#245FFF]" />
@@ -567,11 +1033,15 @@ function CheckoutPage() {
             <Button
               type="submit"
               size="lg"
-              disabled={submitting}
-              className="h-12 w-full rounded-full bg-[#FF6538] text-sm font-semibold text-white hover:bg-[#FF8A54] sm:text-base"
+              disabled={!isEmailVerified || submitting}
+              className="h-12 w-full rounded-full bg-[#FF6538] text-sm font-semibold text-white hover:bg-[#FF8A54] disabled:opacity-50 sm:text-base"
             >
               <Lock className="h-4 w-4" />{" "}
-              {submitting ? "Opening Razorpay..." : `Pay ${formatPrice(grandTotal)} with Razorpay`}
+              {!isEmailVerified
+                ? "Verify Email to Pay"
+                : submitting
+                  ? "Opening Razorpay..."
+                  : `Pay ${formatPrice(grandTotal)} with Razorpay`}
             </Button>
           </form>
 
