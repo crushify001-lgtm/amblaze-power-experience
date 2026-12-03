@@ -1,5 +1,14 @@
 import { createServerFn } from "@tanstack/react-start";
-import { sanitizeTrackingInput } from "@/lib/security-guards";
+import {
+  canVerifyOrder,
+  createGuestVerificationToken,
+  findRazorpayPaymentForOrder,
+  hashGuestVerificationToken,
+  isRazorpayOrderId,
+  isRazorpayPaymentId,
+  matchesGuestVerificationToken,
+  sanitizeTrackingInput,
+} from "@/lib/security-guards";
 
 export interface RazorpayCartItemInput {
   slug: string;
@@ -29,10 +38,12 @@ export interface CreateRazorpayOrderResult {
   amountPaise: number;
   currency: string;
   keyId: string;
+  guestVerificationToken: string | null;
 }
 
 export interface VerifyRazorpayPaymentInput {
   accessToken?: string | null;
+  guestVerificationToken?: string | null;
   razorpay_order_id: string;
   razorpay_payment_id: string;
   razorpay_signature?: string;
@@ -410,6 +421,11 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
       );
     }
 
+    const guestVerificationToken = verifiedUserId ? null : createGuestVerificationToken();
+    const guestConfirmationTokenHash = guestVerificationToken
+      ? await hashGuestVerificationToken(guestVerificationToken)
+      : null;
+
     const { error: payInsertErr } = await supabaseAdmin.from("payments").insert({
       order_id: order.id,
       amount_inr: grandTotalInr,
@@ -417,6 +433,7 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
       gateway: "razorpay",
       gateway_reference: rzpJson.id,
       status: "unpaid",
+      guest_confirmation_token_hash: guestConfirmationTokenHash,
     });
     if (payInsertErr) {
       throw new Error(`Failed to record payment intent: ${payInsertErr.message}`);
@@ -429,26 +446,28 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
       amountPaise,
       currency: "INR",
       keyId,
+      guestVerificationToken,
     };
   });
 
 export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
   .inputValidator((data: VerifyRazorpayPaymentInput) => data)
   .handler(async ({ data }): Promise<VerifyRazorpayPaymentResult> => {
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const razorpayOrderId = typeof data.razorpay_order_id === "string" ? data.razorpay_order_id : "";
+    const razorpayPaymentId =
+      typeof data.razorpay_payment_id === "string" ? data.razorpay_payment_id : "";
 
-    if (!data.razorpay_order_id || !data.razorpay_payment_id) {
-      throw new Error("Missing Razorpay order or payment ID.");
+    if (!isRazorpayOrderId(razorpayOrderId) || !isRazorpayPaymentId(razorpayPaymentId)) {
+      throw new Error("Invalid Razorpay order or payment reference.");
     }
 
-    const { headers } = getGatewayHeaders();
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
     const { data: paymentRow, error: lookupError } = await supabaseAdmin
       .from("payments")
-      .select("id, order_id, status")
-      .or(
-        `gateway_reference.eq.${data.razorpay_order_id},gateway_reference.eq.${data.razorpay_payment_id}`,
-      )
+      .select("id, order_id, status, guest_confirmation_token_hash")
+      .eq("gateway", "razorpay")
+      .eq("gateway_reference", razorpayOrderId)
       .maybeSingle();
 
     if (lookupError || !paymentRow) {
@@ -467,19 +486,31 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
       throw new Error("Matching order not found.");
     }
 
-    if (orderRow.user_id && data.accessToken && data.accessToken.trim()) {
-      const { data: userData } = await supabaseAdmin.auth.getUser(data.accessToken.trim());
-      if (userData.user && userData.user.id !== orderRow.user_id) {
+    let callerUserId: string | null = null;
+    const accessToken = data.accessToken?.trim();
+    if (accessToken) {
+      const { data: userData, error: userError } = await supabaseAdmin.auth.getUser(accessToken);
+      if (userError || !userData.user) {
         throw new Error("You are not authorized to verify this order.");
       }
+      callerUserId = userData.user.id;
     }
 
+    const guestTokenMatches = await matchesGuestVerificationToken(
+      data.guestVerificationToken,
+      paymentRow.guest_confirmation_token_hash,
+    );
+    if (!canVerifyOrder(orderRow.user_id, callerUserId, guestTokenMatches)) {
+      throw new Error("You are not authorized to verify this order.");
+    }
+
+    const { headers } = getGatewayHeaders();
     const [orderRes, paymentRes] = await Promise.all([
-      fetch(`${GATEWAY_BASE_URL}/orders/${encodeURIComponent(data.razorpay_order_id)}`, {
+      fetch(`${GATEWAY_BASE_URL}/orders/${encodeURIComponent(razorpayOrderId)}`, {
         method: "GET",
         headers,
       }),
-      fetch(`${GATEWAY_BASE_URL}/payments/${encodeURIComponent(data.razorpay_payment_id)}`, {
+      fetch(`${GATEWAY_BASE_URL}/orders/${encodeURIComponent(razorpayOrderId)}/payments`, {
         method: "GET",
         headers,
       }),
@@ -496,11 +527,7 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
     };
 
     const rzpPayment = (await paymentRes.json()) as {
-      id?: string;
-      status?: string;
-      order_id?: string;
-      amount?: number;
-      currency?: string;
+      items?: unknown;
       error?: { description?: string };
       message?: string;
     };
@@ -510,12 +537,29 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
         rzpOrder.error?.description ?? rzpOrder.message ?? "Could not verify Razorpay order via gateway.",
       );
     }
-    if (!paymentRes.ok || !rzpPayment.id) {
+    if (!paymentRes.ok) {
       throw new Error(
         rzpPayment.error?.description ??
           rzpPayment.message ??
           "Could not verify Razorpay payment via gateway.",
       );
+    }
+
+    const matchingPayment = findRazorpayPaymentForOrder(
+      rzpPayment,
+      razorpayOrderId,
+      razorpayPaymentId,
+    ) as
+      | {
+          id: string;
+          order_id: string;
+          status?: string;
+          amount?: number;
+          currency?: string;
+        }
+      | null;
+    if (!matchingPayment) {
+      throw new Error("Payment does not belong to this Razorpay order.");
     }
 
     const expectedAmountPaise = Math.round((orderRow.total_inr ?? orderRow.subtotal_inr) * 100);
@@ -525,15 +569,12 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
         `Order is not paid on Razorpay (status: ${rzpOrder.status ?? "unknown"}).`,
       );
     }
-    if (rzpPayment.order_id !== data.razorpay_order_id) {
-      throw new Error("Payment does not belong to this Razorpay order.");
-    }
-    if (rzpPayment.currency !== "INR" || rzpPayment.amount !== expectedAmountPaise) {
+    if (matchingPayment.currency !== "INR" || matchingPayment.amount !== expectedAmountPaise) {
       throw new Error("Captured amount does not match the exact order total.");
     }
-    if (rzpPayment.status !== "captured") {
+    if (matchingPayment.status !== "captured") {
       throw new Error(
-        `Payment is not captured yet (status: ${rzpPayment.status ?? "unknown"}).`,
+        `Payment is not captured yet (status: ${matchingPayment.status ?? "unknown"}).`,
       );
     }
 
@@ -542,7 +583,6 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
         .from("payments")
         .update({
           status: "paid",
-          gateway_reference: rzpPayment.id,
         })
         .eq("id", paymentRow.id);
 

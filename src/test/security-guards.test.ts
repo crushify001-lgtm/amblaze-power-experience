@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   canVerifyOrder,
+  createGuestVerificationToken,
   findRazorpayPaymentForOrder,
+  hashGuestVerificationToken,
   hasAdminMfaAssurance,
+  isRazorpayOrderId,
+  isRazorpayPaymentId,
+  matchesGuestVerificationToken,
   normalizeTrackingLookup,
   sanitizeTrackingInput,
 } from "@/lib/security-guards";
@@ -63,5 +68,21 @@ describe("security guards", () => {
       "pay_owned",
     );
     expect(findRazorpayPaymentForOrder(collection, "order_owned", "pay_other")).toBeNull();
+  });
+
+  it("accepts only Razorpay order and payment identifiers", () => {
+    expect(isRazorpayOrderId("order_123abc")).toBe(true);
+    expect(isRazorpayOrderId("https://example.com/anything")).toBe(false);
+    expect(isRazorpayPaymentId("pay_123abc")).toBe(true);
+    expect(isRazorpayPaymentId("pay_123/other")).toBe(false);
+  });
+
+  it("authorizes guests only with the per-order verification token", async () => {
+    const token = createGuestVerificationToken();
+    const hash = await hashGuestVerificationToken(token);
+
+    expect(await matchesGuestVerificationToken(token, hash)).toBe(true);
+    expect(await matchesGuestVerificationToken(`${token}00`, hash)).toBe(false);
+    expect(await matchesGuestVerificationToken(token, null)).toBe(false);
   });
 });
