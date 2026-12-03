@@ -445,6 +445,7 @@ export type Database = {
       orders: {
         Row: {
           coupon_code: string | null
+          delivered_at: string | null
           delivery_fee_inr: number | null
           email: string
           id: string
@@ -463,6 +464,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           coupon_code?: string | null
+          delivered_at?: string | null
           delivery_fee_inr?: number | null
           email: string
           id?: string
@@ -480,6 +482,7 @@ export type Database = {
         }
         Update: {
           coupon_code?: string | null
+          delivered_at?: string | null
           delivery_fee_inr?: number | null
           email?: string
           id?: string
@@ -790,6 +793,85 @@ export type Database = {
           user_id?: string
         }
         Relationships: []
+      }
+      warranties: {
+        Row: {
+          claim_notes: string | null
+          claimed_at: string | null
+          created_at: string
+          customer_email: string
+          customer_name: string
+          customer_phone: string | null
+          delivered_at: string
+          expires_at: string
+          id: string
+          order_id: string
+          order_item_id: string
+          order_number: string
+          product_name: string
+          product_slug: string | null
+          registered_at: string
+          status: string
+          user_id: string | null
+          warranty_number: string
+        }
+        ComputedFields: never
+        Insert: {
+          claim_notes?: string | null
+          claimed_at?: string | null
+          created_at?: string
+          customer_email: string
+          customer_name: string
+          customer_phone?: string | null
+          delivered_at: string
+          expires_at: string
+          id?: string
+          order_id: string
+          order_item_id: string
+          order_number: string
+          product_name: string
+          product_slug?: string | null
+          registered_at?: string
+          status?: string
+          user_id?: string | null
+          warranty_number: string
+        }
+        Update: {
+          claim_notes?: string | null
+          claimed_at?: string | null
+          created_at?: string
+          customer_email?: string
+          customer_name?: string
+          customer_phone?: string | null
+          delivered_at?: string
+          expires_at?: string
+          id?: string
+          order_id?: string
+          order_item_id?: string
+          order_number?: string
+          product_name?: string
+          product_slug?: string | null
+          registered_at?: string
+          status?: string
+          user_id?: string | null
+          warranty_number?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "warranties_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "warranties_order_item_id_fkey"
+            columns: ["order_item_id"]
+            isOneToOne: true
+            referencedRelation: "order_items"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       wishlists: {
         Row: {
