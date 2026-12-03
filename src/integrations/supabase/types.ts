@@ -313,6 +313,28 @@ export type Database = {
         }
         Relationships: []
       }
+      guest_email_verifications: {
+        Row: {
+          email: string
+          expires_at: string
+          status: string
+          verified_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          email: string
+          expires_at?: string
+          status?: string
+          verified_at?: string
+        }
+        Update: {
+          email?: string
+          expires_at?: string
+          status?: string
+          verified_at?: string
+        }
+        Relationships: []
+      }
       inventory_movements: {
         Row: {
           created_at: string
