@@ -114,18 +114,16 @@ function InChatOrderTrackerCard({
 }) {
   const [orderNumber, setOrderNumber] = useState(prefillOrderNumber);
   const [email, setEmail] = useState(defaultEmail);
-  const [trackingCode, setTrackingCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<LookupTrackingResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   async function handleTrack(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const cleanedOrder = orderNumber.trim();
+    const cleanedOrder = orderNumber.trim().toUpperCase();
     const cleanedEmail = email.trim().toLowerCase();
-    const cleanedTrackingCode = trackingCode.trim();
-    if (!cleanedOrder || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail) || !cleanedTrackingCode) {
-      setErrorMsg("Enter your Order ID, checkout email, and private tracking code.");
+    if (!cleanedOrder || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)) {
+      setErrorMsg("Enter both your Order ID (e.g. AMB-7F9C2B14D8) and checkout email.");
       return;
     }
 
@@ -133,7 +131,7 @@ function InChatOrderTrackerCard({
     setErrorMsg(null);
     try {
       const data = await lookupOrderByTrackingFn({
-        data: { orderNumber: cleanedOrder, email: cleanedEmail, trackingCode: cleanedTrackingCode },
+        data: { orderNumber: cleanedOrder, email: cleanedEmail },
       });
       if (!data) {
         setResult(null);
@@ -196,15 +194,6 @@ function InChatOrderTrackerCard({
           onChange={(e) => setEmail(e.target.value)}
           placeholder="Checkout email address"
           aria-label="Checkout email"
-          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-base text-[#080D19] outline-none focus:border-[#245FFF] sm:text-xs"
-        />
-        <input
-          type="password"
-          value={trackingCode}
-          onChange={(e) => setTrackingCode(e.target.value)}
-          placeholder="Private tracking code"
-          aria-label="Private tracking code"
-          autoComplete="off"
           className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-base text-[#080D19] outline-none focus:border-[#245FFF] sm:text-xs"
         />
         <button
@@ -738,8 +727,7 @@ export function BlazeAI() {
           card: { kind: "product-cards", slugs: ["charger-80w", "charger-65w"] },
           chips: ["Compare chargers", "OnePlus / Realme", "Xiaomi / Poco"],
           timestamp,
-        };
-      }
+        };}
       const sorted = [...products].sort((a, b) => a.price_inr - b.price_inr).slice(0, 3);
       return {
         id,
