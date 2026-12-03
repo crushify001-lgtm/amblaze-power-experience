@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
@@ -22,66 +22,21 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import {
+  PRODUCT_KNOWLEDGE,
+  QUICK_BRAND_CHIPS,
+  getBlazeStockStatus,
+  isSafeInternalPath,
+  matchPhoneProfile,
+  resolvePincodeZone,
+  resolveTargetProductSlug,
+  type ActiveCoupon,
+  type PhoneProfile,
+} from "@/lib/blaze-ai-knowledge";
 import { formatPrice, productImage, productsQueryOptions, type CatalogProduct } from "@/lib/catalog";
 import { lookupOrderByTrackingFn, type LookupTrackingResult } from "@/lib/razorpay.functions";
 import { useAuth, useCart } from "./app-context";
 import { promotionalBannersQueryOptions, type PromotionalBanner } from "./top-banner-slider";
-
-/* ============================================================================
- * AMBLAZE — Blaze AI ⚡ Conversational Hardware & Charging Concierge
- * 100% client-side + live Supabase catalog/banners/coupons + secure server tracking
- * Zero external LLM credits | Strict stock privacy | Strict TS compliant
- * ========================================================================== */
-
-interface ActiveCoupon {
-  code: string;
-  discount_kind: string;
-  discount_value: number;
-  minimum_order_inr: number;
-  is_active: boolean;
-  starts_at: string | null;
-  expires_at: string | null;
-  max_uses: number | null;
-  uses_count: number;
-}
-
-interface StockStatusBadge {
-  label: string;
-  shortLabel: string;
-  tone: "in" | "low" | "out";
-  available: boolean;
-}
-
-interface PhoneProfile {
-  id: string;
-  brandLabel: string;
-  matchKeywords: string[];
-  displayTitle: string;
-  wattageRecommended: string;
-  estimatedChargeTime: string;
-  chargerSlug: string;
-  cableSlug: string;
-  why: string;
-}
-
-interface ProductKnowledgeEntry {
-  slug: string;
-  category: "charger" | "cable";
-  wattageLabel: string;
-  amperageLabel: string;
-  protocol: string;
-  inTheBox: string;
-  specs: string;
-  bestFor: string;
-  pairSlugs: string[];
-  kitTip: string;
-}
-
-interface PincodeZoneInfo {
-  city: string;
-  days: string;
-  courier: string;
-}
 
 type ChatCardPayload =
   | { kind: "brand-chips" }
@@ -115,273 +70,11 @@ interface ChatMessage {
   id: string;
   role: "assistant" | "user";
   text: string;
+  bullets?: string[];
   card?: ChatCardPayload;
   chips?: string[];
   timestamp: string;
 }
-
-/**
- * STRICT STOCK PRIVACY RULE:
- * Never disclose exact numerical inventory quantities anywhere in Blaze AI.
- */
-function getBlazeStockStatus(stockQty: number | null): StockStatusBadge {
-  if (stockQty === 0) {
-    return {
-      label: "Currently Out of Stock — restocking soon.",
-      shortLabel: "Out of Stock",
-      tone: "out",
-      available: false,
-    };
-  }
-  if (stockQty !== null && stockQty > 0 && stockQty <= 5) {
-    return {
-      label: "Limited Stock Available.",
-      shortLabel: "Limited Stock",
-      tone: "low",
-      available: true,
-    };
-  }
-  return {
-    label: "In Stock — ready to dispatch.",
-    shortLabel: "In Stock",
-    tone: "in",
-    available: true,
-  };
-}
-
-function isSafeInternalPath(path: string | null | undefined): path is string {
-  return typeof path === "string" && path.startsWith("/") && !path.startsWith("//");
-}
-
-const PRODUCT_KNOWLEDGE: Record<string, ProductKnowledgeEntry> = {
-  "charger-adaptive": {
-    slug: "charger-adaptive",
-    category: "charger",
-    wattageLabel: "Adaptive Fast",
-    amperageLabel: "Multi-Voltage",
-    protocol: "Adaptive Fast Charging",
-    inTheBox: "Wall brick + bundled detachable cable",
-    specs: "Indian standard 2-pin plug, multi-voltage adaptive fast charging, bundled cable.",
-    bestFor: "Everyday smartphones, TWS earbuds, Bluetooth speakers, and backup travel carry.",
-    pairSlugs: ["cable-usb-a-to-c", "cable-4-in-1"],
-    kitTip:
-      "Pair with our 1m 4-in-1 Braided Cable so one brick handles your phone, earbuds, and powerbank.",
-  },
-  "charger-25w-pd": {
-    slug: "charger-25w-pd",
-    category: "charger",
-    wattageLabel: "25W",
-    amperageLabel: "3A PD",
-    protocol: "USB-C PD 3.0",
-    inTheBox: "25W PD brick + bundled detachable cable",
-    specs: "25W USB-C Power Delivery, compact brick, multi-layer thermal protection, bundled cable.",
-    bestFor: "iPhone 11–16 series, Samsung Galaxy S21–S25 & A/M series, Google Pixel 6–9, Nothing Phone.",
-    pairSlugs: ["cable-type-c-to-c", "cable-lightning"],
-    kitTip:
-      "Bundle with our 65W 5-Core Type-C to C Cable (or 27W Lightning Cable for iPhone 14 & older) for optimal PD speeds.",
-  },
-  "charger-25w-pd-3a": {
-    slug: "charger-25w-pd-3a",
-    category: "charger",
-    wattageLabel: "25W",
-    amperageLabel: "3A Sustained",
-    protocol: "USB-C PD 3.0 (3A)",
-    inTheBox: "25W PD 3A brick + bundled fast-charge cable",
-    specs: "25W USB-C PD delivering full 3A sustained output, bundled detachable fast-charge cable.",
-    bestFor: "Steady 3A high-current top-ups on iPhones, Samsung Galaxy devices, and iPads.",
-    pairSlugs: ["cable-type-c-to-c", "cable-lightning"],
-    kitTip:
-      "Bundle with our 65W Type-C to C 5-Core Cable for rock-steady 3A charging with zero voltage drop.",
-  },
-  "charger-65w": {
-    slug: "charger-65w",
-    category: "charger",
-    wattageLabel: "65W",
-    amperageLabel: "5.4A High-Current",
-    protocol: "Adaptive / High Current",
-    inTheBox: "65W brick + bundled high-amperage cable",
-    specs: "65W peak output, massive 5.4A current delivery, low-heat architecture, bundled high-amperage cable.",
-    bestFor: "OnePlus, Realme, Redmi Note, Xiaomi, Poco, Vivo, iQOO, and power users.",
-    pairSlugs: ["cable-4-in-1", "cable-type-c-to-c", "cable-usb-a-to-c"],
-    kitTip:
-      "Bundle with our 1m 4-in-1 Braided Cable for multi-device charging across iPhone, Android, and earbuds.",
-  },
-  "charger-80w": {
-    slug: "charger-80w",
-    category: "charger",
-    wattageLabel: "80W",
-    amperageLabel: "3A Flagship",
-    protocol: "Flagship Rapid Adaptive",
-    inTheBox: "80W brick + bundled 3A high-gauge cable",
-    specs: "80W high-speed charging brick, 3A high-gauge detachable cable included.",
-    bestFor: "Flagship rapid top-ups on OnePlus 10/11/12, Realme GT, Vivo X-series, and iQOO Neo/Pro.",
-    pairSlugs: ["cable-type-c-to-c", "cable-usb-a-to-c"],
-    kitTip: "Pair with our 65W 5-Core Type-C to C Cable for a travel-ready flagship rapid charging setup.",
-  },
-  "cable-lightning": {
-    slug: "cable-lightning",
-    category: "cable",
-    wattageLabel: "27W PD",
-    amperageLabel: "5-Core",
-    protocol: "USB-C to Lightning PD",
-    inTheBox: "1m 5-Core Type-C to Lightning Cable",
-    specs: "1m length, 27W PD fast charge rating, 5-Core reinforced wiring, aluminum alloy connectors.",
-    bestFor: "iPhone 14 / 13 / 12 / 11 / X / SE, Lightning AirPods, and Lightning iPads.",
-    pairSlugs: ["charger-25w-pd", "charger-25w-pd-3a"],
-    kitTip: "Pair with our 25W PD Wall Charger to hit 0–50% in ~30 minutes on Lightning iPhones.",
-  },
-  "cable-type-c-to-c": {
-    slug: "cable-type-c-to-c",
-    category: "cable",
-    wattageLabel: "65W PD",
-    amperageLabel: "5-Core Pure Copper",
-    protocol: "USB-C to USB-C PD",
-    inTheBox: "1m 65W 5-Core C-to-C Cable + silicone tie",
-    specs: "1m length, 65W Power Delivery rated, 5-Core pure copper data & power cores, silicone tie included.",
-    bestFor: "iPhone 15 & 16, Samsung Galaxy, Pixel, Nothing Phone, USB-C iPads, and powerbanks.",
-    pairSlugs: ["charger-25w-pd", "charger-65w", "charger-80w"],
-    kitTip: "Pair with our 25W PD or 65W Wall Charger for cool, full-speed USB-C Power Delivery.",
-  },
-  "cable-usb-a-to-c": {
-    slug: "cable-usb-a-to-c",
-    category: "cable",
-    wattageLabel: "65W",
-    amperageLabel: "High-Current",
-    protocol: "USB-A to Type-C Fast Charge",
-    inTheBox: "1m 65W USB-A to Type-C Cable",
-    specs: "1m length, supports up to 65W high-current fast charging from USB-A adapters and car chargers.",
-    bestFor: "USB-A wall bricks, in-car charging ports, and PC data sync.",
-    pairSlugs: ["charger-65w", "charger-80w"],
-    kitTip: "Pair with our 65W Adaptive 5.4A Wall Charger for high-current Android top-ups.",
-  },
-  "cable-4-in-1": {
-    slug: "cable-4-in-1",
-    category: "cable",
-    wattageLabel: "Multi-Mode Fast",
-    amperageLabel: "5-Core Braided",
-    protocol: "C-C / C-Lightning / A-C / A-Lightning",
-    inTheBox: "1m 4-in-1 Braided Cable with modular swivel tips",
-    specs: "1m high-density braided sleeve with modular swivel tips: C-to-C, C-to-Lightning, A-to-C, A-to-Lightning.",
-    bestFor: "Travel, daily office carry, and anyone juggling both iPhone and Android devices.",
-    pairSlugs: ["charger-65w", "charger-25w-pd"],
-    kitTip: "Bundle with our 65W Wall Charger for an all-in-one desk or travel power kit.",
-  },
-};
-
-const PHONE_PROFILES: PhoneProfile[] = [
-  {
-    id: "iphone-usb-c",
-    brandLabel: "iPhone 15 / 16",
-    matchKeywords: ["iphone 16", "iphone 15", "16 pro", "15 pro", "16 plus", "15 plus", "iphone"],
-    displayTitle: "iPhone 15 & 16 Series (USB-C)",
-    wattageRecommended: "Supports up to 27W USB-PD (optimal 20W–25W curve)",
-    estimatedChargeTime: "0 to 50% in ~25 minutes with our 25W PD Wall Charger",
-    chargerSlug: "charger-25w-pd",
-    cableSlug: "cable-type-c-to-c",
-    why: "Delivers Apple's optimal 20W–25W USB-PD charging curve with low heat and long-term battery protection.",
-  },
-  {
-    id: "iphone-lightning",
-    brandLabel: "iPhone 11–14 (Lightning)",
-    matchKeywords: ["iphone 14", "iphone 13", "iphone 12", "iphone 11", "iphone x", "iphone se", "lightning"],
-    displayTitle: "iPhone 14 / 13 / 12 / 11 / SE (Lightning)",
-    wattageRecommended: "Supports up to 27W USB-PD via Lightning",
-    estimatedChargeTime: "0 to 50% in ~30 minutes with our 25W PD 3A Charger",
-    chargerSlug: "charger-25w-pd-3a",
-    cableSlug: "cable-lightning",
-    why: "Matches Apple's fast-charge USB-C PD handshake with a reinforced 5-Core Lightning cable.",
-  },
-  {
-    id: "samsung",
-    brandLabel: "Samsung",
-    matchKeywords: ["samsung", "galaxy", "s25", "s24", "s23", "s22", "s21", "z fold", "z flip", "a55", "a54", "m34"],
-    displayTitle: "Samsung Galaxy S / Z / A / M Series",
-    wattageRecommended: "Supports 25W Super Fast Charging (USB-PD / PPS)",
-    estimatedChargeTime: "0 to 50% in ~27 minutes with our 25W PD Wall Charger",
-    chargerSlug: "charger-25w-pd",
-    cableSlug: "cable-type-c-to-c",
-    why: "Triggers Samsung Super Fast Charging cleanly while keeping thermals in check.",
-  },
-  {
-    id: "oneplus-realme",
-    brandLabel: "OnePlus / Realme",
-    matchKeywords: ["oneplus", "realme", "oppo", "vivo", "iqoo", "nord", "gt", "supervooc", "vooc", "dash"],
-    displayTitle: "OnePlus / Realme / Oppo / Vivo / iQOO",
-    wattageRecommended: "Supports 65W–80W High-Current Rapid Charging",
-    estimatedChargeTime: "0 to 50% in ~16–20 minutes with our 80W Adaptive Charger",
-    chargerSlug: "charger-80w",
-    cableSlug: "cable-type-c-to-c",
-    why: "High-amperage adaptive power delivery engineered for flagship rapid battery replenishment.",
-  },
-  {
-    id: "xiaomi-poco",
-    brandLabel: "Xiaomi / Poco",
-    matchKeywords: ["xiaomi", "poco", "redmi", "mi ", "note 13", "note 14", "hypercharge"],
-    displayTitle: "Xiaomi / Redmi / Poco Series",
-    wattageRecommended: "Supports up to 65W High-Current Fast Charging (5.4A)",
-    estimatedChargeTime: "0 to 50% in ~19 minutes with our 65W 5.4A Wall Charger",
-    chargerSlug: "charger-65w",
-    cableSlug: "cable-usb-a-to-c",
-    why: "Sustains up to 5.4A high-current throughput with low-heat architecture for high-drain Android phones.",
-  },
-  {
-    id: "pixel-nothing",
-    brandLabel: "Pixel / Nothing",
-    matchKeywords: ["pixel", "nothing", "motorola", "moto", "cmf", "ipad"],
-    displayTitle: "Google Pixel / Nothing Phone / USB-C Tablets",
-    wattageRecommended: "Supports up to 25W–30W USB-PD",
-    estimatedChargeTime: "0 to 50% in ~28 minutes with our 25W PD 3A Charger",
-    chargerSlug: "charger-25w-pd-3a",
-    cableSlug: "cable-type-c-to-c",
-    why: "Clean USB-PD compliance that protects battery health without thermal throttling.",
-  },
-];
-
-const QUICK_BRAND_CHIPS = [
-  "iPhone",
-  "Samsung",
-  "OnePlus / Realme",
-  "Xiaomi / Poco",
-  "Pixel",
-];
-
-const PINCODE_PREFIX_ZONES: Record<string, PincodeZoneInfo> = {
-  "11": { city: "Delhi NCR", days: "1–2 business days", courier: "Express Courier" },
-  "12": { city: "Gurugram / Haryana", days: "2–3 business days", courier: "Express Courier" },
-  "14": { city: "Punjab / Chandigarh", days: "2–4 business days", courier: "Express Courier" },
-  "20": { city: "Noida / Greater Noida / UP", days: "1–2 business days", courier: "Express Courier" },
-  "22": { city: "Lucknow / UP", days: "2–4 business days", courier: "Express Courier" },
-  "30": { city: "Jaipur / Rajasthan", days: "2–3 business days", courier: "Express Courier" },
-  "38": { city: "Ahmedabad / Gujarat", days: "2–3 business days", courier: "Express Courier" },
-  "39": { city: "Surat / Vadodara", days: "2–4 business days", courier: "Express Courier" },
-  "40": { city: "Mumbai / Thane", days: "2–3 business days", courier: "Express Courier" },
-  "41": { city: "Pune / Maharashtra", days: "2–3 business days", courier: "Express Courier" },
-  "45": { city: "Indore / Madhya Pradesh", days: "3–4 business days", courier: "Standard Air" },
-  "50": { city: "Hyderabad / Telangana", days: "2–3 business days", courier: "Express Courier" },
-  "56": { city: "Bengaluru / Karnataka", days: "2–3 business days", courier: "Express Courier" },
-  "60": { city: "Chennai / Tamil Nadu", days: "2–3 business days", courier: "Express Courier" },
-  "68": { city: "Kochi / Kerala", days: "3–4 business days", courier: "Standard Air" },
-  "70": { city: "Kolkata / West Bengal", days: "2–3 business days", courier: "Express Courier" },
-  "75": { city: "Bhubaneswar / Odisha", days: "3–5 business days", courier: "Standard Air" },
-  "78": { city: "Guwahati / North-East", days: "4–6 business days", courier: "Regional Express" },
-  "79": { city: "North-East India", days: "5–7 business days", courier: "Regional Express" },
-  "18": { city: "Jammu & Kashmir", days: "4–6 business days", courier: "Regional Express" },
-  "19": { city: "Srinagar / Ladakh", days: "5–7 business days", courier: "Regional Express" },
-};
-
-const CITY_NAME_ZONES: Array<{ keywords: string[]; info: PincodeZoneInfo }> = [
-  { keywords: ["bengaluru", "bangalore"], info: { city: "Bengaluru", days: "2–3 business days", courier: "Express Courier" } },
-  { keywords: ["delhi", "new delhi", "ncr"], info: { city: "Delhi NCR", days: "1–2 business days", courier: "Express Courier" } },
-  { keywords: ["noida", "greater noida", "ghaziabad", "gurugram", "gurgaon", "faridabad"], info: { city: "Delhi NCR / Noida", days: "1–2 business days", courier: "Express Courier" } },
-  { keywords: ["mumbai", "navi mumbai", "thane"], info: { city: "Mumbai", days: "2–3 business days", courier: "Express Courier" } },
-  { keywords: ["pune"], info: { city: "Pune", days: "2–3 business days", courier: "Express Courier" } },
-  { keywords: ["hyderabad", "secunderabad"], info: { city: "Hyderabad", days: "2–3 business days", courier: "Express Courier" } },
-  { keywords: ["chennai"], info: { city: "Chennai", days: "2–3 business days", courier: "Express Courier" } },
-  { keywords: ["kolkata", "calcutta"], info: { city: "Kolkata", days: "2–3 business days", courier: "Express Courier" } },
-  { keywords: ["ahmedabad", "surat", "vadodara"], info: { city: "Gujarat Metro", days: "2–3 business days", courier: "Express Courier" } },
-  { keywords: ["jaipur", "chandigarh", "lucknow", "indore"], info: { city: "Tier-1 Metro", days: "2–4 business days", courier: "Express Courier" } },
-  { keywords: ["kochi", "cochin", "trivandrum", "coimbatore", "bhubaneswar"], info: { city: "South / East Hub", days: "3–4 business days", courier: "Standard Air" } },
-];
 
 async function fetchActiveCoupons(): Promise<ActiveCoupon[]> {
   try {
@@ -410,50 +103,6 @@ function nowTimeLabel(): string {
     hour: "2-digit",
     minute: "2-digit",
   });
-}
-
-function matchPhoneProfile(text: string): PhoneProfile | null {
-  const q = text.toLowerCase();
-  const lightning = PHONE_PROFILES.find((p) => p.id === "iphone-lightning");
-  if (lightning && lightning.matchKeywords.some((kw) => q.includes(kw))) {
-    return lightning;
-  }
-  for (const profile of PHONE_PROFILES) {
-    if (profile.id === "iphone-lightning") continue;
-    if (profile.matchKeywords.some((kw) => q.includes(kw))) {
-      return profile;
-    }
-  }
-  return null;
-}
-
-function resolvePincodeZone(text: string): { pincode: string | null; info: PincodeZoneInfo } | null {
-  const pinMatch = text.match(/\b([1-9][0-9]{5})\b/);
-  if (pinMatch && pinMatch[1]) {
-    const pin = pinMatch[1];
-    const prefix = pin.slice(0, 2);
-    const zone = PINCODE_PREFIX_ZONES[prefix] ?? {
-      city: `PIN ${pin}`,
-      days: "3–5 business days",
-      courier: "Pan-India Express",
-    };
-    return { pincode: pin, info: zone };
-  }
-
-  const lower = text.toLowerCase();
-  for (const entry of CITY_NAME_ZONES) {
-    if (entry.keywords.some((kw) => lower.includes(kw))) {
-      return { pincode: null, info: entry.info };
-    }
-  }
-
-  if (/\b(deliver|delivery|shipping|pincode|pin code|how fast|dispatch)\b/i.test(lower)) {
-    return {
-      pincode: null,
-      info: { city: "Pan-India", days: "3–5 business days", courier: "Express Courier" },
-    };
-  }
-  return null;
 }
 
 function InChatOrderTrackerCard({
@@ -657,8 +306,10 @@ function InChatOrderTrackerCard({
 export function BlazeAI() {
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
+  const [lastDiscussedSlug, setLastDiscussedSlug] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
+  const location = useLocation();
   const { user } = useAuth();
   const { add, setCartOpen } = useCart();
 
@@ -682,6 +333,22 @@ export function BlazeAI() {
     return map;
   }, [products]);
 
+  // Live Page Awareness: detect when user is viewing /product/<slug>
+  const currentPageSlug = useMemo(() => {
+    const match = location.pathname.match(/^\/product\/([^/?#]+)/i);
+    const slug = match?.[1] ? decodeURIComponent(match[1]) : null;
+    return slug && PRODUCT_KNOWLEDGE[slug] ? slug : null;
+  }, [location.pathname]);
+
+  const currentPageProduct = currentPageSlug ? productBySlug[currentPageSlug] ?? null : null;
+  const currentPageKnowledge = currentPageSlug ? PRODUCT_KNOWLEDGE[currentPageSlug] ?? null : null;
+
+  useEffect(() => {
+    if (currentPageSlug) {
+      setLastDiscussedSlug(currentPageSlug);
+    }
+  }, [currentPageSlug]);
+
   const featuredProducts = useMemo(() => products.filter((p) => p.is_featured), [products]);
 
   const bestCouponCode = useMemo(() => {
@@ -698,9 +365,9 @@ export function BlazeAI() {
     {
       id: "welcome",
       role: "assistant",
-      text: "Hey, I'm Blaze AI ⚡ — your AMBLAZE charging specialist. Tap your phone brand for an exact wattage + cable match, compare 25W vs 65W vs 80W, check pincode delivery, or track an order right here.",
+      text: "Hey, I'm Blaze AI ⚡ — your AMBLAZE charging specialist. Ask me anything about the product you're viewing, tap your phone brand for an exact wattage + cable match, compare chargers, check pincode delivery, or track an order.",
       card: { kind: "brand-chips" },
-      chips: ["Compare chargers", "Track my order", "Delivery to 560001", "Active offers"],
+      chips: ["Compare chargers", "Benefits of 4-in-1 cable", "Track my order", "Active offers"],
       timestamp: nowTimeLabel(),
     },
   ]);
@@ -757,12 +424,54 @@ export function BlazeAI() {
     const id = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const timestamp = nowTimeLabel();
 
+    const target = resolveTargetProductSlug(q, products, currentPageSlug, lastDiscussedSlug);
+    const targetSlug = target.slug;
+    const targetKnowledge = targetSlug ? PRODUCT_KNOWLEDGE[targetSlug] ?? null : null;
+    const targetProduct = targetSlug ? productBySlug[targetSlug] ?? null : null;
+
+    if (target.explicitlyNamed && targetSlug) {
+      setLastDiscussedSlug(targetSlug);
+    }
+
+    // Greetings & thanks
+    if (/^(hi|hey|hello|hii+|yo|sup|good morning|good afternoon|good evening)\b[!.\s]*$/i.test(lower)) {
+      if (currentPageKnowledge) {
+        return {
+          id,
+          role: "assistant",
+          text: `Hey! I see you're looking at the ${currentPageProduct?.name ?? currentPageKnowledge.shortName}. Want its key benefits, specs, phone compatibility, or the best pairing kit?`,
+          chips: [
+            "What are its benefits?",
+            "What's in the box?",
+            "Will it work with my phone?",
+            "Best pairing kit",
+          ],
+          timestamp,
+        };
+      }
+      return {
+        id,
+        role: "assistant",
+        text: "Hey! Ready to dial in your charging setup. Tell me your phone model, ask about any AMBLAZE charger or cable, check pincode delivery, or track an order.",
+        card: { kind: "brand-chips" },
+        chips: ["Compare chargers", "Benefits of 4-in-1 cable", "Active offers", "Track my order"],
+        timestamp,
+      };
+    }
+
+    if (/^(thanks|thank you|thx|tysm|awesome|cool|nice|great|ok|okay)\b[!.\s]*$/i.test(lower)) {
+      return {
+        id,
+        role: "assistant",
+        text: "Anytime! Let me know if you want to check compatibility for another device, compare wattage, or grab a coupon code before checkout.",
+        chips: ["Active offers", "Compare chargers", "Track my order"],
+        timestamp,
+      };
+    }
+
     // 1. In-Chat Order Tracking
     const orderMatch = q.match(/\b(AMB-[A-Z0-9-]+)\b/i);
-    if (
-      orderMatch ||
-      /\b(track|where is my|package|order status|shipment|my order)\b/i.test(lower)
-    ) {
+    if (orderMatch || /\b(track|where is my|package|order status|shipment|my order)\b/i.test(lower)) {
       return {
         id,
         role: "assistant",
@@ -779,45 +488,187 @@ export function BlazeAI() {
     }
 
     // 2. Interactive Spec Comparison (25W vs 65W vs 80W)
-    if (
-      /\b(compare|difference|vs|versus|25w.*65w|65w.*80w|25w.*80w|which charger is better)\b/i.test(
-        lower,
-      )
-    ) {
+    if (/\b(compare|difference|vs|versus|better between|25w.*65w|65w.*80w|25w.*80w|which charger is better)\b/i.test(lower)) {
+      const compareSlugs = /\b(25w.*3a|3a.*25w)\b/i.test(lower)
+        ? ["charger-25w-pd", "charger-25w-pd-3a", "charger-65w"]
+        : ["charger-25w-pd", "charger-65w", "charger-80w"];
+
       return {
         id,
         role: "assistant",
-        text: "Here's a side-by-side breakdown of our 25W PD, 65W (5.4A), and 80W (3A) wall chargers. Every AMBLAZE wall charger ships with a bundled detachable cable in the box:",
-        card: {
-          kind: "spec-comparison",
-          slugs: ["charger-25w-pd", "charger-65w", "charger-80w"],
-        },
+        text: "Here's a side-by-side breakdown of our wall chargers. Every AMBLAZE wall charger ships with a bundled detachable cable in the box:",
+        card: { kind: "spec-comparison", slugs: compareSlugs },
         chips: ["iPhone", "Samsung", "OnePlus / Realme", "Build a 65W Kit"],
         timestamp,
       };
     }
 
-    // 3. Phone Compatibility & Charging Speed Estimator
+    // 3. Phone Compatibility (Evaluates the opened product page if active!)
     const phoneMatch = matchPhoneProfile(q);
     if (phoneMatch) {
       const charger = productBySlug[phoneMatch.chargerSlug] ?? null;
       const cable = productBySlug[phoneMatch.cableSlug] ?? null;
+
+      if (targetKnowledge && (currentPageSlug === targetKnowledge.slug || target.explicitlyNamed)) {
+        const isCompatible =
+          targetKnowledge.category === "charger"
+            ? phoneMatch.compatibleChargerSlugs.includes(targetKnowledge.slug)
+            : phoneMatch.compatibleCableSlugs.includes(targetKnowledge.slug);
+
+        const productName = targetProduct?.name ?? targetKnowledge.shortName;
+        const verdict = isCompatible
+          ? `Yes — the ${productName} works cleanly with ${phoneMatch.displayTitle}! Here's the full optimal wattage & pairing breakdown:`
+          : `Heads up — the ${productName} isn't the right connector for ${phoneMatch.displayTitle} (${phoneMatch.portType === "lightning" ? "Lightning port" : "USB-C port"}). Here's the exact AMBLAZE hardware matched for your phone:`;
+
+        return {
+          id,
+          role: "assistant",
+          text: verdict,
+          card: { kind: "phone-match", profile: phoneMatch, charger, cable },
+          chips: ["Compare chargers", "Delivery to 560001", "Active offers"],
+          timestamp,
+        };
+      }
+
       return {
         id,
         role: "assistant",
         text: `Matched hardware for ${phoneMatch.displayTitle}:`,
-        card: {
-          kind: "phone-match",
-          profile: phoneMatch,
-          charger,
-          cable,
-        },
+        card: { kind: "phone-match", profile: phoneMatch, charger, cable },
         chips: ["Compare chargers", "Delivery to 560001", "Active offers"],
         timestamp,
       };
     }
 
-    if (/\b(will this charge|compatible|compatibility|my phone|which charger for)\b/i.test(lower)) {
+    // 4. Deep Product-Specific Q&A (resolves active page, last discussed, or named product)
+    if (targetKnowledge) {
+      const displayName = targetProduct?.name ?? targetKnowledge.shortName;
+      const priceText = targetProduct ? formatPrice(targetProduct.price_inr) : "";
+      const stockInfo = getBlazeStockStatus(targetProduct?.stock_qty ?? null);
+      const primaryPairSlug = targetKnowledge.pairSlugs[0] ?? "cable-type-c-to-c";
+      const chargerSlugForKit =
+        targetKnowledge.category === "charger" ? targetKnowledge.slug : primaryPairSlug;
+      const cableSlugForKit =
+        targetKnowledge.category === "cable" ? targetKnowledge.slug : primaryPairSlug;
+
+      if (/\b(benefit|benefits|advantage|advantages|pro|pros|why buy|worth it|good about|special|use|uses|why should)\b/i.test(lower)) {
+        return {
+          id,
+          role: "assistant",
+          text: `Here's why customers pick the ${displayName}${priceText ? ` (${priceText})` : ""}:`,
+          bullets: targetKnowledge.benefits,
+          card: { kind: "product-cards", slugs: [targetKnowledge.slug] },
+          chips: ["What's in the box?", "Is it safe?", "Best pairing kit", "Active offers"],
+          timestamp,
+        };
+      }
+
+      if (/\b(in the box|box|included|comes with|cable included|with cable|detachable)\b/i.test(lower)) {
+        return {
+          id,
+          role: "assistant",
+          text: `In the box with ${displayName}: ${targetKnowledge.inTheBox}. ${
+            targetKnowledge.category === "charger"
+              ? "Every AMBLAZE wall charger includes a bundled detachable cable so you can start fast charging immediately."
+              : "Built with 5-Core reinforced wiring for daily durability."
+          }`,
+          card: { kind: "product-cards", slugs: [targetKnowledge.slug] },
+          chips: ["What are its benefits?", "Best pairing kit", "Delivery to 560001"],
+          timestamp,
+        };
+      }
+
+      if (/\b(data|sync|transfer|file|carplay|android auto|laptop transfer|pc)\b/i.test(lower)) {
+        return {
+          id,
+          role: "assistant",
+          text: `${displayName} — Data & Sync: ${targetKnowledge.dataTransferNotes}`,
+          card: { kind: "product-cards", slugs: [targetKnowledge.slug] },
+          chips: ["What are its benefits?", "Specs & length", "Best pairing kit"],
+          timestamp,
+        };
+      }
+
+      if (/\b(safe|safety|heat|heating|hot|overheat|overcharge|battery health|damage|original|authentic|genuine|quality|durable|durability)\b/i.test(lower)) {
+        return {
+          id,
+          role: "assistant",
+          text: `${displayName} — Safety & Build: ${targetKnowledge.safetyNotes}`,
+          card: { kind: "product-cards", slugs: [targetKnowledge.slug] },
+          chips: ["7-day replacement", "What are its benefits?", "Compare chargers"],
+          timestamp,
+        };
+      }
+
+      if (/\b(in stock|out of stock|stock|available|availability)\b/i.test(lower)) {
+        return {
+          id,
+          role: "assistant",
+          text: `${displayName}: ${stockInfo.label}`,
+          card: { kind: "product-cards", slugs: [targetKnowledge.slug] },
+          chips: ["Delivery to 560001", "Active offers", "Best pairing kit"],
+          timestamp,
+        };
+      }
+
+      if (/\b(price|cost|how much|rate|mrp)\b/i.test(lower)) {
+        return {
+          id,
+          role: "assistant",
+          text: priceText
+            ? `The ${displayName} is priced at ${priceText} (${stockInfo.shortLabel}). Apply code ${bestCouponCode} at checkout for extra savings when eligible.`
+            : `Check the live card below for the latest pricing on ${displayName}.`,
+          card: { kind: "product-cards", slugs: [targetKnowledge.slug] },
+          chips: ["Active offers", "Best pairing kit", "What are its benefits?"],
+          timestamp,
+        };
+      }
+
+      if (/\b(pair|kit|bundle|combo|which cable|which charger|go with|goes with|match)\b/i.test(lower)) {
+        return {
+          id,
+          role: "assistant",
+          text: `Recommended pairing for ${displayName}: ${targetKnowledge.kitTip}`,
+          card: {
+            kind: "kit-builder",
+            headline: `Smart Power Kit — ${targetKnowledge.wattageLabel}`,
+            tip: `${targetKnowledge.kitTip} Apply code ${bestCouponCode} at checkout.`,
+            couponCode: bestCouponCode,
+            chargerSlug: chargerSlugForKit,
+            cableSlug: cableSlugForKit,
+          },
+          chips: ["Compare chargers", "Active offers", "Delivery to 560001"],
+          timestamp,
+        };
+      }
+
+      if (
+        target.explicitlyNamed ||
+        /\b(spec|specs|specification|detail|details|feature|features|length|meter|watt|wattage|amp|amperage|braided|core|5-core|tell me about|about this|info)\b/i.test(
+          lower,
+        )
+      ) {
+        return {
+          id,
+          role: "assistant",
+          text: `${displayName}${priceText ? ` — ${priceText}` : ""} (${stockInfo.shortLabel}). ${targetKnowledge.specs} Best for: ${targetKnowledge.bestFor}`,
+          bullets: targetKnowledge.benefits.slice(0, 3),
+          card: {
+            kind: "kit-builder",
+            headline: `Complete ${targetKnowledge.wattageLabel} Setup`,
+            tip: `${targetKnowledge.kitTip} Try code ${bestCouponCode} at checkout.`,
+            couponCode: bestCouponCode,
+            chargerSlug: chargerSlugForKit,
+            cableSlug: cableSlugForKit,
+          },
+          chips: ["What's in the box?", "Is it safe?", "Compare chargers"],
+          timestamp,
+        };
+      }
+    }
+
+    // 5. Generic Phone Compatibility
+    if (/\b(will this charge|will it work|compatible|compatibility|my phone|which charger for)\b/i.test(lower)) {
       return {
         id,
         role: "assistant",
@@ -827,7 +678,72 @@ export function BlazeAI() {
       };
     }
 
-    // 4. In-Chat Pincode Delivery Estimator
+    // 6. Accessories / Tablets / Laptops / Earbuds / Powerbanks / Car
+    if (/\b(earbud|earbuds|airpods|tws|watch|speaker|powerbank|power bank|ipad|tablet|laptop|macbook|car)\b/i.test(lower)) {
+      if (/\b(laptop|macbook)\b/i.test(lower)) {
+        return {
+          id,
+          role: "assistant",
+          text: "For USB-C laptops and MacBook Air top-ups, our 65W 5-Core Type-C to Type-C PD Cable handles up to 65W Power Delivery cleanly. For phones and tablets, pair it with our 25W PD or 65W Wall Charger.",
+          card: { kind: "product-cards", slugs: ["cable-type-c-to-c", "charger-65w"] },
+          chips: ["Compare chargers", "Benefits of 4-in-1 cable", "Active offers"],
+          timestamp,
+        };
+      }
+      if (/\b(car)\b/i.test(lower)) {
+        return {
+          id,
+          role: "assistant",
+          text: "For cars, pick the 65W USB-A to Type-C Cable (great for USB-A dashboard ports & Android Auto) or the 4-in-1 Braided Cable so both iPhone and Android passengers can charge from one cord.",
+          card: { kind: "product-cards", slugs: ["cable-4-in-1", "cable-usb-a-to-c"] },
+          chips: ["Benefits of 4-in-1 cable", "Active offers", "Delivery to 560001"],
+          timestamp,
+        };
+      }
+      return {
+        id,
+        role: "assistant",
+        text: "All AMBLAZE wall chargers safely step down current for TWS earbuds, AirPods, Bluetooth speakers, smartwatches, and powerbanks. Pair a 25W PD or 65W Charger with our 4-in-1 Braided Cable to charge everything from one cord.",
+        card: {
+          kind: "kit-builder",
+          headline: "All-Device Desk & Travel Kit",
+          tip: `Covers iPhone, Android, earbuds, and powerbanks. Apply code ${bestCouponCode} at checkout.`,
+          couponCode: bestCouponCode,
+          chargerSlug: "charger-65w",
+          cableSlug: "cable-4-in-1",
+        },
+        chips: ["Benefits of 4-in-1 cable", "Compare chargers", "Active offers"],
+        timestamp,
+      };
+    }
+
+    // 7. Budget / Cheapest / Fastest
+    if (/\b(cheapest|budget|affordable|lowest price|under 500|under 1000|fastest|most powerful|strongest)\b/i.test(lower)) {
+      if (/\b(fastest|most powerful|strongest)\b/i.test(lower)) {
+        return {
+          id,
+          role: "assistant",
+          text: "Our fastest wall charger is the 80W Adaptive Fast Charging 3A Wall Charger (flagship rapid top-ups), followed closely by our 65W 5.4A high-current charger.",
+          card: { kind: "product-cards", slugs: ["charger-80w", "charger-65w"] },
+          chips: ["Compare chargers", "OnePlus / Realme", "Xiaomi / Poco"],
+          timestamp,
+        };
+      }
+      const sorted = [...products].sort((a, b) => a.price_inr - b.price_inr).slice(0, 3);
+      return {
+        id,
+        role: "assistant",
+        text: "Here are the most budget-friendly AMBLAZE essentials right now (live catalog pricing):",
+        card: {
+          kind: "product-cards",
+          slugs: sorted.length > 0 ? sorted.map((p) => p.slug) : ["cable-usb-a-to-c", "charger-adaptive", "cable-lightning"],
+        },
+        chips: ["Active offers", "Compare chargers", "Trending picks"],
+        timestamp,
+      };
+    }
+
+    // 8. Pincode Delivery Estimator
     const pincodeMatch = resolvePincodeZone(q);
     if (pincodeMatch) {
       return {
@@ -848,23 +764,19 @@ export function BlazeAI() {
       };
     }
 
-    // 5. Offers, Discounts, Coupons & Active Admin Banners
+    // 9. Offers, Discounts, Coupons & Active Banners
     if (/\b(offer|offers|discount|coupon|coupons|deal|deals|promo|code|sale)\b/i.test(lower)) {
       return {
         id,
         role: "assistant",
         text: "Here are the live AMBLAZE store promotions and active codes right now:",
-        card: {
-          kind: "offers",
-          banners: banners.filter((b) => b.is_active),
-          coupons,
-        },
+        card: { kind: "offers", banners: banners.filter((b) => b.is_active), coupons },
         chips: ["Build a 65W Kit", "Trending picks", "Compare chargers"],
         timestamp,
       };
     }
 
-    // 6. Featured / Trending Products (Live Admin Sync)
+    // 10. Featured / Trending Products
     if (/\b(trending|featured|top pick|best seller|bestseller|popular|recommend)\b/i.test(lower)) {
       const slugs =
         featuredProducts.length > 0
@@ -874,18 +786,14 @@ export function BlazeAI() {
         id,
         role: "assistant",
         text: "Here's what's currently spotlighted as Trending / Featured by AMBLAZE:",
-        card: {
-          kind: "product-cards",
-          slugs,
-          badgeLabel: "Trending / Featured by AMBLAZE",
-        },
+        card: { kind: "product-cards", slugs, badgeLabel: "Trending / Featured by AMBLAZE" },
         chips: ["Compare chargers", "Active offers", "iPhone"],
         timestamp,
       };
     }
 
-    // 7. Smart Kit Builder & Specific Product Queries
-    if (/\b(kit|bundle|combo|travel|multi-device|multi device|4-in-1|4 in 1)\b/i.test(lower)) {
+    // 11. Kits & Categories
+    if (/\b(kit|bundle|combo|travel|multi-device|multi device)\b/i.test(lower)) {
       return {
         id,
         role: "assistant",
@@ -903,63 +811,7 @@ export function BlazeAI() {
       };
     }
 
-    if (/\b(80w|80 w)\b/i.test(lower)) {
-      const k = PRODUCT_KNOWLEDGE["charger-80w"];
-      return {
-        id,
-        role: "assistant",
-        text: `The 80W Adaptive Fast Charging 3A Wall Charger is our flagship rapid brick (${k?.specs ?? ""}). Best for ${k?.bestFor ?? ""}`,
-        card: {
-          kind: "kit-builder",
-          headline: "Flagship 80W Rapid Kit",
-          tip: k?.kitTip ?? "Pair with our 65W 5-Core Type-C to C Cable.",
-          couponCode: bestCouponCode,
-          chargerSlug: "charger-80w",
-          cableSlug: "cable-type-c-to-c",
-        },
-        chips: ["Compare chargers", "OnePlus / Realme", "Track my order"],
-        timestamp,
-      };
-    }
-
-    if (/\b(65w|65 w|5\.4a)\b/i.test(lower)) {
-      const k = PRODUCT_KNOWLEDGE["charger-65w"];
-      return {
-        id,
-        role: "assistant",
-        text: `The 65W Adaptive Fast Charging 5.4A Wall Charger pushes 5.4A sustained current with low-heat architecture and includes a bundled high-amperage cable. ${k?.bestFor ?? ""}`,
-        card: {
-          kind: "kit-builder",
-          headline: "65W + 4-in-1 Multi-Device Power Kit",
-          tip: `Tip: Bundle with our 1m 4-in-1 Braided Cable for multi-device charging and save with code ${bestCouponCode}.`,
-          couponCode: bestCouponCode,
-          chargerSlug: "charger-65w",
-          cableSlug: "cable-4-in-1",
-        },
-        chips: ["Compare chargers", "Xiaomi / Poco", "Active offers"],
-        timestamp,
-      };
-    }
-
-    if (/\b(25w|25 w|pd charger)\b/i.test(lower)) {
-      return {
-        id,
-        role: "assistant",
-        text: "Our 25W PD and 25W PD 3A wall chargers are engineered for iPhone 11–16, Samsung Galaxy S/A/M series, Pixel, and Nothing Phone — both include a detachable fast-charge cable in the box.",
-        card: {
-          kind: "kit-builder",
-          headline: "25W PD + 65W C-to-C Fast Kit",
-          tip: `Bundle with our 65W 5-Core Type-C to C Cable for cool, full-speed USB-PD charging. Try code ${bestCouponCode} at checkout.`,
-          couponCode: bestCouponCode,
-          chargerSlug: "charger-25w-pd",
-          cableSlug: "cable-type-c-to-c",
-        },
-        chips: ["iPhone", "Samsung", "Compare chargers"],
-        timestamp,
-      };
-    }
-
-    if (/\b(cable|cables|lightning|type-c|type c|usb-c|usb c|braided)\b/i.test(lower)) {
+    if (/\b(cable|cables)\b/i.test(lower)) {
       return {
         id,
         role: "assistant",
@@ -968,7 +820,7 @@ export function BlazeAI() {
           kind: "product-cards",
           slugs: ["cable-type-c-to-c", "cable-4-in-1", "cable-lightning", "cable-usb-a-to-c"],
         },
-        chips: ["iPhone", "Compare chargers", "Active offers"],
+        chips: ["Benefits of 4-in-1 cable", "iPhone", "Active offers"],
         timestamp,
       };
     }
@@ -980,36 +832,55 @@ export function BlazeAI() {
         text: "Every AMBLAZE wall charger includes a bundled detachable cable in the retail box. Here's our full lineup:",
         card: {
           kind: "product-cards",
-          slugs: [
-            "charger-25w-pd",
-            "charger-25w-pd-3a",
-            "charger-65w",
-            "charger-80w",
-            "charger-adaptive",
-          ],
+          slugs: ["charger-25w-pd", "charger-25w-pd-3a", "charger-65w", "charger-80w", "charger-adaptive"],
         },
         chips: ["Compare chargers", "Build a 65W Kit", "iPhone"],
         timestamp,
       };
     }
 
-    // 8. Store Policies (Returns, Warranty, Payments)
+    // 12. Policies & Support
     if (/\b(return|replace|replacement|warranty|refund|defect|damaged)\b/i.test(lower)) {
       return {
         id,
         role: "assistant",
-        text: "AMBLAZE offers a 7-day hassle-free replacement for any transit damage or manufacturing defects. Keep your order ID handy and reach out via our Contact page if anything arrives less than spotless.",
+        text: "AMBLAZE offers a 7-day hassle-free replacement for any transit damage or manufacturing defects. Keep your Order ID ready and message us on the Contact page or at support@amblaze.store.",
         chips: ["Track my order", "Payment methods", "Shop chargers"],
         timestamp,
       };
     }
 
-    if (/\b(pay|payment|upi|razorpay|card|cod|netbanking|safe|secure)\b/i.test(lower)) {
+    if (/\b(pay|payment|upi|razorpay|card|cod|cash on delivery|netbanking|safe|secure)\b/i.test(lower)) {
       return {
         id,
         role: "assistant",
-        text: "All checkouts run through Razorpay with encrypted support for UPI (GPay, PhonePe, Paytm), Credit/Debit Cards, and NetBanking. Payment is verified server-to-server before dispatch.",
+        text: "All checkouts run securely through Razorpay with instant support for UPI (GPay, PhonePe, Paytm), Credit/Debit Cards, and NetBanking. Orders are verified server-to-server before dispatch (prepaid only for faster dispatch).",
         chips: ["Active offers", "Delivery to 560001", "Track my order"],
+        timestamp,
+      };
+    }
+
+    if (/\b(contact|support|email|phone number|helpdesk|bulk|wholesale|hours|customer care)\b/i.test(lower)) {
+      return {
+        id,
+        role: "assistant",
+        text: "Reach AMBLAZE Support at support@amblaze.store (Monday – Saturday, 10:00 AM – 6:30 PM IST). We reply within 1 business day for warranty, bulk orders, and compatibility help.",
+        chips: ["Track my order", "7-day replacement", "Active offers"],
+        timestamp,
+      };
+    }
+
+    if (currentPageKnowledge) {
+      return {
+        id,
+        role: "assistant",
+        text: `You're currently viewing the ${currentPageProduct?.name ?? currentPageKnowledge.shortName}. Ask me about its benefits, specs, box contents, safety, phone compatibility, or delivery speed!`,
+        chips: [
+          "What are its benefits?",
+          "What's in the box?",
+          "Will it work with my phone?",
+          "Compare chargers",
+        ],
         timestamp,
       };
     }
@@ -1017,9 +888,9 @@ export function BlazeAI() {
     return {
       id,
       role: "assistant",
-      text: "I can match the exact charger & cable for your phone, compare 25W vs 65W vs 80W, estimate pincode delivery speed, build a bundle kit, or track your order. Pick a quick option below or type your phone model:",
+      text: "I can explain the benefits and specs of any AMBLAZE charger or cable, match your exact phone model, compare 25W vs 65W vs 80W, estimate pincode delivery, or track your order. Pick an option below or ask directly:",
       card: { kind: "brand-chips" },
-      chips: ["Compare chargers", "Track my order", "Active offers", "Trending picks"],
+      chips: ["Benefits of 4-in-1 cable", "Compare chargers", "Track my order", "Active offers"],
       timestamp,
     };
   }
@@ -1461,24 +1332,44 @@ export function BlazeAI() {
           className="fixed inset-x-2 bottom-2 top-16 z-50 flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:inset-auto sm:bottom-6 sm:right-6 sm:h-[min(680px,calc(100dvh-3rem))] sm:w-[420px]"
         >
           {/* Header */}
-          <header className="flex shrink-0 items-center justify-between bg-[#080D19] px-4 py-3 text-white">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-tr from-[#FF6538] to-[#245FFF]">
-                <Sparkles className="h-4 w-4 text-white" />
+          <header className="shrink-0 bg-[#080D19] px-4 py-3 text-white">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-tr from-[#FF6538] to-[#245FFF]">
+                  <Sparkles className="h-4 w-4 text-white" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-bold leading-tight">Blaze AI ⚡</h2>
+                  <p className="text-[11px] text-slate-300">AMBLAZE Charging Specialist</p>
+                </div>
               </div>
-              <div>
-                <h2 className="text-sm font-bold leading-tight">Blaze AI ⚡</h2>
-                <p className="text-[11px] text-slate-300">AMBLAZE Charging Specialist</p>
-              </div>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                aria-label="Close Blaze AI"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-slate-300 transition hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              aria-label="Close Blaze AI"
-              className="flex h-9 w-9 items-center justify-center rounded-full text-slate-300 transition hover:bg-white/10 hover:text-white"
-            >
-              <X className="h-4 w-4" />
-            </button>
+
+            {currentPageKnowledge && (
+              <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px]">
+                <span className="truncate text-slate-200">
+                  Viewing:{" "}
+                  <strong className="text-white">
+                    {currentPageProduct?.name ?? currentPageKnowledge.shortName}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => sendUserMessage("What are its benefits?")}
+                  className="shrink-0 rounded-full bg-[#FF6538] px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-[#FF8A54]"
+                >
+                  Benefits
+                </button>
+              </div>
+            )}
           </header>
 
           {/* Messages */}
@@ -1496,6 +1387,16 @@ export function BlazeAI() {
                   }`}
                 >
                   <p className="whitespace-pre-line">{msg.text}</p>
+                  {msg.bullets && msg.bullets.length > 0 && (
+                    <ul className="mt-2 space-y-1.5 text-[12px] text-slate-700">
+                      {msg.bullets.map((b) => (
+                        <li key={b} className="flex items-start gap-1.5">
+                          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                          <span>{b}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                   {msg.card && renderCard(msg.card)}
                 </div>
 
@@ -1530,7 +1431,11 @@ export function BlazeAI() {
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Ask phone model, pincode, or AMB- order ID..."
+                placeholder={
+                  currentPageKnowledge
+                    ? `Ask about ${currentPageKnowledge.shortName}...`
+                    : "Ask about any product, phone, pincode, or order..."
+                }
                 aria-label="Ask Blaze AI"
                 className="h-11 flex-1 rounded-full border border-slate-200 bg-slate-50 px-4 text-base text-[#080D19] outline-none transition focus:border-[#245FFF] focus:bg-white sm:h-10 sm:text-xs"
               />
