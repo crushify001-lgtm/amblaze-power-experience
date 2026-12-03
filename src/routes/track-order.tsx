@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { PackageSearch, Search } from "lucide-react";
 import { toast } from "sonner";
@@ -26,10 +26,9 @@ function TrackOrderPage() {
   const [result, setResult] = useState<LookupTrackingResult | null>(null);
   const [notFound, setNotFound] = useState(false);
 
-  async function handleLookup(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const cleanedOrder = orderNumber.trim();
-    const cleanedEmail = email.trim().toLocaleLowerCase();
+  const runLookup = useCallback(async (rawOrder: string, rawEmail: string) => {
+    const cleanedOrder = rawOrder.trim();
+    const cleanedEmail = rawEmail.trim().toLowerCase();
     if (!cleanedOrder || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)) {
       toast.error("Enter both your Order ID and the email used at checkout.");
       return;
@@ -53,22 +52,38 @@ function TrackOrderPage() {
       setSearching(false);
       toast.error("We couldn't look up that order right now. Please try again.");
     }
+  }, []);
+
+  // Auto-fill and auto-lookup when arriving from Confirmation Screen's "Track Order Now" button
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const prefillOrder = params.get("order")?.trim() ?? "";
+    const prefillEmail = params.get("email")?.trim() ?? "";
+    if (prefillOrder) setOrderNumber(prefillOrder);
+    if (prefillEmail) setEmail(prefillEmail);
+    if (prefillOrder && prefillEmail) {
+      void runLookup(prefillOrder, prefillEmail);
+    }
+  }, [runLookup]);
+
+  function handleLookup(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void runLookup(orderNumber, email);
   }
 
   return (
     <main className="mx-auto w-full max-w-[820px] px-4 py-10 sm:px-6 md:py-16">
-      <div className="mb-6 border-b border-border pb-5 sm:mb-8 sm:pb-6">
+      <div className="mb-8 border-b border-border pb-6">
         <p className="eyebrow">AMBLAZE / ORDER LOOKUP</p>
-        <h1 className="text-2xl font-bold text-[#080D19] sm:text-3xl md:text-4xl">
-          Track Your Order
-        </h1>
+        <h1 className="text-2xl font-bold text-[#080D19] sm:text-3xl md:text-4xl">Track Your Order</h1>
         <p className="mt-2 text-sm text-muted-foreground">
           Enter your AMBLAZE order number and checkout email to view current status.
         </p>
       </div>
 
       <form
-        onSubmit={(event) => void handleLookup(event)}
+        onSubmit={handleLookup}
         className="grid grid-cols-1 gap-4 rounded-2xl border border-border bg-white p-5 sm:grid-cols-2 sm:p-6"
       >
         <div className="space-y-1.5">
@@ -104,7 +119,7 @@ function TrackOrderPage() {
       </form>
 
       {notFound && (
-        <div className="mt-6 rounded-2xl border border-border bg-white p-7 text-center sm:p-8">
+        <div className="mt-6 rounded-2xl border border-border bg-white p-8 text-center">
           <PackageSearch className="mx-auto mb-3 h-8 w-8 text-muted-foreground" />
           <h2 className="font-semibold text-[#080D19]">No matching order found</h2>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -120,7 +135,7 @@ function TrackOrderPage() {
               <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 Order Reference
               </p>
-              <h2 className="text-lg font-bold text-[#080D19] sm:text-xl">{result.order_number}</h2>
+              <h2 className="text-xl font-bold text-[#080D19]">{result.order_number}</h2>
               <p className="text-xs text-muted-foreground">
                 Placed{" "}
                 {new Date(result.placed_at).toLocaleDateString("en-IN", {
@@ -142,8 +157,8 @@ function TrackOrderPage() {
 
           <div className="divide-y divide-border text-sm">
             {result.order_items.map((item) => (
-              <div key={item.id} className="flex items-start justify-between gap-3 py-2.5">
-                <span className="min-w-0">
+              <div key={item.id} className="flex justify-between gap-3 py-2.5">
+                <span>
                   {item.product_name} × {item.quantity}
                 </span>
                 <strong className="shrink-0">{formatPrice(item.unit_price_inr * item.quantity)}</strong>
