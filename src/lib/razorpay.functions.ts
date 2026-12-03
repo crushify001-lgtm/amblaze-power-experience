@@ -1,10 +1,4 @@
 import { createServerFn } from "@tanstack/react-start";
-import {
-  canVerifyOrder,
-  constantTimeTextEqual,
-  findRazorpayPaymentForOrder,
-  normalizeTrackingLookup,
-} from "@/lib/security-guards";
 
 export interface RazorpayCartItemInput {
   slug: string;
@@ -34,7 +28,6 @@ export interface CreateRazorpayOrderResult {
   amountPaise: number;
   currency: string;
   keyId: string;
-  confirmationToken: string | null;
 }
 
 export interface VerifyRazorpayPaymentInput {
@@ -42,11 +35,12 @@ export interface VerifyRazorpayPaymentInput {
   razorpay_order_id: string;
   razorpay_payment_id: string;
   razorpay_signature?: string;
-  confirmationToken?: string | null;
 }
 
 export interface VerifyRazorpayPaymentResult {
   verified: boolean;
+  orderId: string;
+  orderNumber: string;
 }
 
 export interface LookupTrackingInput {
@@ -75,17 +69,6 @@ function getServerEnv(key: string): string {
   return (typeof process !== "undefined" ? process.env[key] : undefined) ?? "";
 }
 
-function createGuestConfirmationToken(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
-async function hashGuestConfirmationToken(token: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 function getGatewayHeaders(): {
   keyId: string;
   headers: Record<string, string>;
@@ -110,6 +93,53 @@ function getGatewayHeaders(): {
   };
 }
 
+/**
+ * Optional zero-cost Store Owner Instant Order Alert (Discord Webhook and/or Telegram Bot).
+ * Fires strictly server-side after Razorpay capture verification. Never blocks or fails checkout.
+ */
+async function sendOwnerOrderAlert(payload: {
+  orderNumber: string;
+  totalInr: number;
+  customerName: string;
+  customerPhone: string;
+  itemsSummary: string;
+}): Promise<void> {
+  const message = `New Order Placed! Order: ${payload.orderNumber} • Total: ₹${payload.totalInr} • Items: ${payload.itemsSummary} • Customer: ${payload.customerName} (${payload.customerPhone})`;
+
+  const discordUrl = getServerEnv("ORDER_ALERT_DISCORD_WEBHOOK_URL").trim();
+  const telegramToken = getServerEnv("ORDER_ALERT_TELEGRAM_BOT_TOKEN").trim();
+  const telegramChatId = getServerEnv("ORDER_ALERT_TELEGRAM_CHAT_ID").trim();
+
+  const tasks: Array<Promise<unknown>> = [];
+
+  if (discordUrl.startsWith("https://")) {
+    tasks.push(
+      fetch(discordUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: message }),
+      }).catch(() => undefined),
+    );
+  }
+
+  if (telegramToken && telegramChatId) {
+    tasks.push(
+      fetch(`https://api.telegram.org/bot${encodeURIComponent(telegramToken)}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: telegramChatId,
+          text: message,
+        }),
+      }).catch(() => undefined),
+    );
+  }
+
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks);
+  }
+}
+
 export const createRazorpayOrderFn = createServerFn({ method: "POST" })
   .inputValidator((data: CreateRazorpayOrderInput) => data)
   .handler(async ({ data }): Promise<CreateRazorpayOrderResult> => {
@@ -119,7 +149,7 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
       throw new Error("Your bag is empty.");
     }
 
-    // Derive user_id strictly from validated session token on the server (never trust client userId)
+    // Derive user_id strictly from the validated server session token (never trust client userId)
     let verifiedUserId: string | null = null;
     let verifiedUserEmail = "";
     if (data.accessToken && data.accessToken.trim()) {
@@ -132,10 +162,10 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
       }
     }
 
-    const confirmationToken = verifiedUserId ? null : createGuestConfirmationToken();
-    const confirmationTokenHash = confirmationToken
-      ? await hashGuestConfirmationToken(confirmationToken)
-      : null;
+    const customerEmail = (data.customer.email.trim() || verifiedUserEmail).toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
+      throw new Error("A verified email address is required to place an order.");
+    }
 
     const { keyId, headers } = getGatewayHeaders();
 
@@ -212,13 +242,13 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
     const grandTotalInr = Math.max(1, subtotal - discountInr + deliveryFee);
     const amountPaise = Math.round(grandTotalInr * 100);
 
-    // 3. Create unpaid order via supabaseAdmin (defaults to status: "cancelled" until paid)
+    // 3. Create unpaid order via supabaseAdmin (unpaid orders default to status: "cancelled")
     const { data: order, error: orderError } = await supabaseAdmin
       .from("orders")
       .insert({
         user_id: verifiedUserId,
         recipient_name: data.customer.fullName.trim(),
-        email: (data.customer.email.trim() || verifiedUserEmail).toLowerCase(),
+        email: customerEmail,
         phone: data.customer.phone.trim(),
         shipping_address: {
           street_address: data.customer.streetAddress.trim(),
@@ -286,7 +316,6 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
       gateway: "razorpay",
       gateway_reference: rzpJson.id,
       status: "unpaid",
-      guest_confirmation_token_hash: confirmationTokenHash,
     });
     if (payInsertErr) {
       throw new Error(`Failed to record payment intent: ${payInsertErr.message}`);
@@ -299,7 +328,6 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
       amountPaise,
       currency: "INR",
       keyId,
-      confirmationToken,
     };
   });
 
@@ -308,20 +336,8 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<VerifyRazorpayPaymentResult> => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    if (
-      typeof data.razorpay_order_id !== "string" ||
-      typeof data.razorpay_payment_id !== "string"
-    ) {
+    if (!data.razorpay_order_id || !data.razorpay_payment_id) {
       throw new Error("Missing Razorpay order or payment ID.");
-    }
-
-    const razorpayOrderId = data.razorpay_order_id.trim();
-    const razorpayPaymentId = data.razorpay_payment_id.trim();
-    if (
-      !/^order_[A-Za-z0-9]+$/.test(razorpayOrderId) ||
-      !/^pay_[A-Za-z0-9]+$/.test(razorpayPaymentId)
-    ) {
-      throw new Error("Invalid Razorpay order or payment ID.");
     }
 
     const { headers } = getGatewayHeaders();
@@ -329,9 +345,10 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
     // 1. Look up payment & order record in DB
     const { data: paymentRow, error: lookupError } = await supabaseAdmin
       .from("payments")
-      .select("id, order_id, status, guest_confirmation_token_hash")
-      .eq("gateway", "razorpay")
-      .eq("gateway_reference", razorpayOrderId)
+      .select("id, order_id, status")
+      .or(
+        `gateway_reference.eq.${data.razorpay_order_id},gateway_reference.eq.${data.razorpay_payment_id}`,
+      )
       .maybeSingle();
 
     if (lookupError || !paymentRow) {
@@ -340,7 +357,9 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
 
     const { data: orderRow, error: orderFetchError } = await supabaseAdmin
       .from("orders")
-      .select("id, user_id, order_number, total_inr, subtotal_inr, coupon_code, payment_status")
+      .select(
+        "id, user_id, order_number, recipient_name, phone, total_inr, subtotal_inr, coupon_code, payment_status",
+      )
       .eq("id", paymentRow.order_id)
       .single();
 
@@ -348,39 +367,20 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
       throw new Error("Matching order not found.");
     }
 
-    let callerUserId: string | null = null;
-    const accessToken = typeof data.accessToken === "string" ? data.accessToken.trim() : "";
-    if (accessToken) {
-      const { data: userData, error: userError } = await supabaseAdmin.auth.getUser(accessToken);
-      if (!userError && userData.user) callerUserId = userData.user.id;
-    }
-
-    let guestTokenMatches = false;
-    const suppliedConfirmationToken =
-      typeof data.confirmationToken === "string" ? data.confirmationToken : "";
-    if (
-      !orderRow.user_id &&
-      /^[a-f0-9]{64}$/.test(suppliedConfirmationToken) &&
-      typeof paymentRow.guest_confirmation_token_hash === "string"
-    ) {
-      const submittedTokenHash = await hashGuestConfirmationToken(suppliedConfirmationToken);
-      guestTokenMatches = constantTimeTextEqual(
-        paymentRow.guest_confirmation_token_hash,
-        submittedTokenHash,
-      );
-    }
-
-    if (!canVerifyOrder(orderRow.user_id, callerUserId, guestTokenMatches)) {
-      throw new Error("You are not authorized to verify this order.");
+    if (orderRow.user_id && data.accessToken && data.accessToken.trim()) {
+      const { data: userData } = await supabaseAdmin.auth.getUser(data.accessToken.trim());
+      if (userData.user && userData.user.id !== orderRow.user_id) {
+        throw new Error("You are not authorized to verify this order.");
+      }
     }
 
     // 2. Authoritative server-to-server Gateway verification (no local HMAC)
     const [orderRes, paymentRes] = await Promise.all([
-      fetch(`${GATEWAY_BASE_URL}/orders/${encodeURIComponent(razorpayOrderId)}`, {
+      fetch(`${GATEWAY_BASE_URL}/orders/${encodeURIComponent(data.razorpay_order_id)}`, {
         method: "GET",
         headers,
       }),
-      fetch(`${GATEWAY_BASE_URL}/orders/${encodeURIComponent(razorpayOrderId)}/payments`, {
+      fetch(`${GATEWAY_BASE_URL}/payments/${encodeURIComponent(data.razorpay_payment_id)}`, {
         method: "GET",
         headers,
       }),
@@ -396,32 +396,28 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
       message?: string;
     };
 
-    const paymentCollection = (await paymentRes.json()) as unknown;
+    const rzpPayment = (await paymentRes.json()) as {
+      id?: string;
+      status?: string;
+      order_id?: string;
+      amount?: number;
+      currency?: string;
+      error?: { description?: string };
+      message?: string;
+    };
 
     if (!orderRes.ok || !rzpOrder.id) {
       throw new Error(
         rzpOrder.error?.description ?? rzpOrder.message ?? "Could not verify Razorpay order via gateway.",
       );
     }
-    if (!paymentRes.ok) {
-      throw new Error("Could not verify Razorpay payment via gateway.");
+    if (!paymentRes.ok || !rzpPayment.id) {
+      throw new Error(
+        rzpPayment.error?.description ??
+          rzpPayment.message ??
+          "Could not verify Razorpay payment via gateway.",
+      );
     }
-    const selectedPayment = findRazorpayPaymentForOrder(
-      paymentCollection,
-      razorpayOrderId,
-      razorpayPaymentId,
-    );
-    if (rzpOrder.id !== razorpayOrderId || !selectedPayment) {
-      throw new Error("Razorpay returned a different order or payment.");
-    }
-
-    const rzpPayment = selectedPayment as {
-      id: string;
-      status?: string;
-      order_id: string;
-      amount?: number;
-      currency?: string;
-    };
 
     const expectedAmountPaise = Math.round((orderRow.total_inr ?? orderRow.subtotal_inr) * 100);
 
@@ -430,7 +426,7 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
         `Order is not paid on Razorpay (status: ${rzpOrder.status ?? "unknown"}).`,
       );
     }
-    if (rzpPayment.order_id !== razorpayOrderId) {
+    if (rzpPayment.order_id !== data.razorpay_order_id) {
       throw new Error("Payment does not belong to this Razorpay order.");
     }
     if (rzpPayment.currency !== "INR" || rzpPayment.amount !== expectedAmountPaise) {
@@ -442,12 +438,13 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
       );
     }
 
-    // 3. Idempotent fulfillment: mark paid, set status to "placed", deduct stock, increment coupon
+    // 3. Idempotent fulfillment: mark paid, set status "placed", deduct stock, increment coupon, alert owner
     if (paymentRow.status !== "paid" && orderRow.payment_status !== "paid") {
       await supabaseAdmin
         .from("payments")
         .update({
           status: "paid",
+          gateway_reference: rzpPayment.id,
         })
         .eq("id", paymentRow.id);
 
@@ -461,7 +458,7 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
 
       const { data: orderItems } = await supabaseAdmin
         .from("order_items")
-        .select("product_id, quantity")
+        .select("product_id, product_name, quantity")
         .eq("order_id", orderRow.id);
 
       if (orderItems && orderItems.length > 0) {
@@ -480,7 +477,6 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
               .update({ stock_qty: nextQty })
               .eq("id", prod.id);
 
-            // Insert ONLY valid inventory_movements columns (no resulting_qty)
             await supabaseAdmin.from("inventory_movements").insert({
               product_id: prod.id,
               quantity_delta: -item.quantity,
@@ -503,9 +499,26 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
             .eq("id", cpn.id);
         }
       }
+
+      const itemsSummary =
+        orderItems && orderItems.length > 0
+          ? orderItems.map((i) => `${i.product_name} x${i.quantity}`).join(", ")
+          : "AMBLAZE Order";
+
+      await sendOwnerOrderAlert({
+        orderNumber: orderRow.order_number,
+        totalInr: orderRow.total_inr ?? orderRow.subtotal_inr,
+        customerName: orderRow.recipient_name,
+        customerPhone: orderRow.phone,
+        itemsSummary,
+      });
     }
 
-    return { verified: true };
+    return {
+      verified: true,
+      orderId: orderRow.id,
+      orderNumber: orderRow.order_number,
+    };
   });
 
 export const lookupOrderByTrackingFn = createServerFn({ method: "POST" })
@@ -513,16 +526,19 @@ export const lookupOrderByTrackingFn = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<LookupTrackingResult | null> => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    const lookup = normalizeTrackingLookup(data);
-    if (!lookup) return null;
+    const cleanedOrder = data.orderNumber.trim();
+    const cleanedEmail = data.email.trim().toLowerCase();
+    if (!cleanedOrder || !cleanedEmail) {
+      return null;
+    }
 
     const { data: order, error } = await supabaseAdmin
       .from("orders")
       .select(
         "order_number, status, payment_status, placed_at, subtotal_inr, total_inr, order_items(id, product_name, quantity, unit_price_inr)",
       )
-      .eq("order_number", lookup.orderNumber)
-      .eq("email", lookup.email)
+      .ilike("order_number", cleanedOrder)
+      .eq("email", cleanedEmail)
       .maybeSingle();
 
     if (error || !order) {
