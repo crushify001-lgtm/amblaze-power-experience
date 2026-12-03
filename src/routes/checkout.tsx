@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import {
@@ -24,7 +24,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
 import { formatPrice, productsQueryOptions } from "@/lib/catalog";
-import { createRazorpayOrderFn, verifyRazorpayPaymentFn } from "@/lib/razorpay.functions";
+import {
+  checkGuestEmailVerificationFn,
+  createRazorpayOrderFn,
+  verifyRazorpayPaymentFn,
+} from "@/lib/razorpay.functions";
 import { useAuth, useCart } from "@/components/storefront/app-context";
 
 const COUPON_STORAGE_KEY = "amblaze.coupon.v1";
@@ -32,6 +36,7 @@ const OTP_COOLDOWN_KEY = "amblaze_otp_cooldown_expires_at";
 const VERIFIED_GUEST_EMAIL_KEY = "amblaze_verified_guest_email";
 const VERIFICATION_CHANNEL = "amblaze_email_verification";
 const LINK_COOLDOWN_SECONDS = 180;
+const POLL_INTERVAL_MS = 2500;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const Route = createFileRoute("/checkout")({
@@ -157,6 +162,7 @@ function CheckoutPage() {
   const [cooldownLeft, setCooldownLeft] = useState(0);
 
   const fullNameInputRef = useRef<HTMLInputElement | null>(null);
+  const pollingInFlightRef = useRef(false);
 
   // Pincode Auto-Fill State
   const [lookingUpPin, setLookingUpPin] = useState(false);
@@ -169,6 +175,22 @@ function CheckoutPage() {
 
   const isEmailVerified = Boolean(user?.email) || guestEmailVerified;
   const isEmailValid = EMAIL_REGEX.test(form.email.trim());
+
+  const unlockVerifiedEmail = useCallback((verifiedEmail: string) => {
+    const normalized = verifiedEmail.trim().toLowerCase();
+    if (!normalized) return;
+    setForm((prev) => ({ ...prev, email: normalized }));
+    setGuestEmailVerified((already) => {
+      if (!already) {
+        toast.success("Email confirmed! You can now complete your delivery details.");
+        window.setTimeout(() => {
+          fullNameInputRef.current?.focus();
+        }, 100);
+      }
+      return true;
+    });
+    setLinkSent(false);
+  }, []);
 
   // Sync authenticated user email
   useEffect(() => {
@@ -207,23 +229,10 @@ function CheckoutPage() {
     return () => window.clearInterval(timer);
   }, [cooldownLeft]);
 
-  // Real-time cross-tab verification listener (Supabase Auth + localStorage + BroadcastChannel)
+  // Real-time same-browser sync (Supabase Auth + localStorage + BroadcastChannel)
   useEffect(() => {
     if (typeof window === "undefined") return;
 
-    const unlockForEmail = (verifiedEmail: string) => {
-      const normalized = verifiedEmail.trim().toLowerCase();
-      if (!normalized) return;
-      setForm((prev) => ({ ...prev, email: normalized }));
-      setGuestEmailVerified(true);
-      setLinkSent(false);
-      toast.success("Email confirmed! You can now complete your delivery details.");
-      window.setTimeout(() => {
-        fullNameInputRef.current?.focus();
-      }, 100);
-    };
-
-    // Check if already verified in another tab before returning here
     const storedEmail = window.localStorage.getItem(VERIFIED_GUEST_EMAIL_KEY)?.trim().toLowerCase();
     if (storedEmail && EMAIL_REGEX.test(storedEmail)) {
       setForm((prev) => ({ ...prev, email: prev.email || storedEmail }));
@@ -236,14 +245,14 @@ function CheckoutPage() {
     const { data: authSubscription } = supabase.auth.onAuthStateChange((_event, session) => {
       const sessionEmail = session?.user?.email?.trim().toLowerCase();
       if (sessionEmail) {
-        unlockForEmail(sessionEmail);
+        unlockVerifiedEmail(sessionEmail);
       }
     });
 
     const handleStorage = (event: StorageEvent) => {
       if (event.key !== VERIFIED_GUEST_EMAIL_KEY) return;
       if (event.newValue && EMAIL_REGEX.test(event.newValue.trim())) {
-        unlockForEmail(event.newValue);
+        unlockVerifiedEmail(event.newValue);
       } else if (event.newValue === null) {
         setGuestEmailVerified(false);
       }
@@ -256,9 +265,10 @@ function CheckoutPage() {
         channel = new BroadcastChannel(VERIFICATION_CHANNEL);
         channel.onmessage = (event: MessageEvent<{ type?: string; email?: string }>) => {
           if (event.data?.type === "confirmed" && event.data.email) {
-            unlockForEmail(event.data.email);
+            unlockVerifiedEmail(event.data.email);
           } else if (event.data?.type === "denied") {
             setGuestEmailVerified(false);
+            setLinkSent(false);
             toast.error("Email verification was denied.");
           }
         };
@@ -272,7 +282,62 @@ function CheckoutPage() {
       window.removeEventListener("storage", handleStorage);
       channel?.close();
     };
-  }, [form.email]);
+  }, [form.email, unlockVerifiedEmail]);
+
+  // Database-backed polling (every 2.5s) + instant visibilitychange/focus re-check
+  // Solves mobile in-app browser (Gmail / Apple Mail WebView) -> Chrome / Safari sandbox isolation
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (isEmailVerified || !linkSent) return;
+    const cleanedEmail = form.email.trim().toLowerCase();
+    if (!EMAIL_REGEX.test(cleanedEmail)) return;
+
+    let cancelled = false;
+
+    const pollServer = async () => {
+      if (cancelled || pollingInFlightRef.current) return;
+      pollingInFlightRef.current = true;
+      try {
+        const res = await checkGuestEmailVerificationFn({
+          data: { email: cleanedEmail },
+        });
+        if (cancelled) return;
+        if (res.verified) {
+          window.localStorage.setItem(VERIFIED_GUEST_EMAIL_KEY, cleanedEmail);
+          unlockVerifiedEmail(cleanedEmail);
+        } else if (res.denied) {
+          setGuestEmailVerified(false);
+          setLinkSent(false);
+          toast.error("Email verification was denied. You can request a new link after the cooldown.");
+        }
+      } catch {
+        // Ignore transient network errors during polling
+      } finally {
+        pollingInFlightRef.current = false;
+      }
+    };
+
+    void pollServer();
+    const intervalId = window.setInterval(() => {
+      void pollServer();
+    }, POLL_INTERVAL_MS);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        void pollServer();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    window.addEventListener("focus", handleVisibilityOrFocus);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+    };
+  }, [form.email, isEmailVerified, linkSent, unlockVerifiedEmail]);
 
   const savedAddressesQuery = useQuery({
     queryKey: ["checkout-addresses", user?.id],
@@ -637,7 +702,6 @@ function CheckoutPage() {
     window.setTimeout(() => setCopiedOrder(false), 2500);
   }
 
-  // Order Confirmation Screen (Order Number + Email only)
   if (confirmedOrder) {
     const trackUrl = `/track-order?order=${encodeURIComponent(confirmedOrder.orderNumber)}&email=${encodeURIComponent(confirmedOrder.email)}`;
     return (
@@ -834,9 +898,13 @@ function CheckoutPage() {
               )}
 
               {!isEmailVerified && linkSent && (
-                <div className="mt-3.5 rounded-xl border border-[#245FFF]/25 bg-[#245FFF]/5 px-4 py-3 text-xs leading-relaxed text-[#080D19]">
-                  Verification link sent to <strong>{form.email.trim()}</strong>. Open the link in
-                  your inbox and click <strong>Confirm</strong> to unlock checkout automatically.
+                <div className="mt-3.5 flex items-start gap-2.5 rounded-xl border border-[#245FFF]/25 bg-[#245FFF]/5 px-4 py-3 text-xs leading-relaxed text-[#080D19]">
+                  <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-[#245FFF]" />
+                  <span>
+                    Verification link sent to <strong>{form.email.trim()}</strong>. Open the link in
+                    your inbox, tap <strong>Confirm</strong>, and return here — checkout will unlock
+                    automatically.
+                  </span>
                 </div>
               )}
             </div>
