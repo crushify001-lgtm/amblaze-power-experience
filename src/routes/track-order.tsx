@@ -22,17 +22,15 @@ export const Route = createFileRoute("/track-order")({
 function TrackOrderPage() {
   const [orderNumber, setOrderNumber] = useState("");
   const [email, setEmail] = useState("");
-  const [trackingCode, setTrackingCode] = useState("");
   const [searching, setSearching] = useState(false);
   const [result, setResult] = useState<LookupTrackingResult | null>(null);
   const [notFound, setNotFound] = useState(false);
 
-  const runLookup = useCallback(async (rawOrder: string, rawEmail: string, rawTrackingCode: string) => {
-    const cleanedOrder = rawOrder.trim();
+  const runLookup = useCallback(async (rawOrder: string, rawEmail: string) => {
+    const cleanedOrder = rawOrder.trim().toUpperCase();
     const cleanedEmail = rawEmail.trim().toLowerCase();
-    const cleanedTrackingCode = rawTrackingCode.trim();
-    if (!cleanedOrder || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail) || !cleanedTrackingCode) {
-      toast.error("Enter your Order ID, checkout email, and private tracking code.");
+    if (!cleanedOrder || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)) {
+      toast.error("Enter both your Order Number and the email used at checkout.");
       return;
     }
 
@@ -41,7 +39,7 @@ function TrackOrderPage() {
 
     try {
       const data = await lookupOrderByTrackingFn({
-        data: { orderNumber: cleanedOrder, email: cleanedEmail, trackingCode: cleanedTrackingCode },
+        data: { orderNumber: cleanedOrder, email: cleanedEmail },
       });
       setSearching(false);
       if (!data) {
@@ -52,11 +50,10 @@ function TrackOrderPage() {
       setResult(data);
     } catch {
       setSearching(false);
-      toast.error("We couldn't look up that order right now. Please try again.");
+      toast.error("We couldn't look up that order right now. Please check your Order Number and email.");
     }
   }, []);
 
-  // Auto-fill and auto-lookup when arriving from Confirmation Screen's "Track Order Now" button
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
@@ -64,11 +61,14 @@ function TrackOrderPage() {
     const prefillEmail = params.get("email")?.trim() ?? "";
     if (prefillOrder) setOrderNumber(prefillOrder);
     if (prefillEmail) setEmail(prefillEmail);
+    if (prefillOrder && prefillEmail) {
+      void runLookup(prefillOrder, prefillEmail);
+    }
   }, [runLookup]);
 
   function handleLookup(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    void runLookup(orderNumber, email, trackingCode);
+    void runLookup(orderNumber, email);
   }
 
   return (
@@ -77,7 +77,7 @@ function TrackOrderPage() {
         <p className="eyebrow">AMBLAZE / ORDER LOOKUP</p>
         <h1 className="text-2xl font-bold text-[#080D19] sm:text-3xl md:text-4xl">Track Your Order</h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          Enter your order number, checkout email, and private tracking code to view order details.
+          Enter your AMBLAZE order number and checkout email to view current status.
         </p>
       </div>
 
@@ -89,10 +89,10 @@ function TrackOrderPage() {
           <Label htmlFor="track-order-id">Order Number</Label>
           <Input
             id="track-order-id"
-            className="h-11"
+            className="h-11 font-mono"
             value={orderNumber}
             onChange={(e) => setOrderNumber(e.target.value)}
-            placeholder="e.g. AMB-1001"
+            placeholder="e.g. AMB-7F9C2B14D8"
           />
         </div>
         <div className="space-y-1.5">
@@ -104,17 +104,6 @@ function TrackOrderPage() {
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="you@example.com"
-          />
-        </div>
-        <div className="space-y-1.5 sm:col-span-2">
-          <Label htmlFor="track-code">Private Tracking Code</Label>
-          <Input
-            id="track-code"
-            className="h-11 font-mono"
-            autoComplete="off"
-            value={trackingCode}
-            onChange={(e) => setTrackingCode(e.target.value)}
-            placeholder="Enter the code shown after checkout"
           />
         </div>
         <div className="sm:col-span-2">
