@@ -1,31 +1,28 @@
 export interface TrackingLookup {
   orderNumber: string;
   email: string;
-  trackingCode: string;
 }
 
-export function normalizeTrackingLookup(input: unknown): TrackingLookup | null {
+const ORDER_NUMBER_REGEX = /^AMB-[0-9A-F]{10}$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function sanitizeTrackingInput(input: unknown): { orderNumber: string; email: string } | null {
   if (typeof input !== "object" || input === null) return null;
 
   const record = input as Record<string, unknown>;
   const rawOrderNumber = record["orderNumber"];
   const rawEmail = record["email"];
-  const rawTrackingCode = record["trackingCode"];
-  if (
-    typeof rawOrderNumber !== "string" ||
-    typeof rawEmail !== "string" ||
-    typeof rawTrackingCode !== "string"
-  ) return null;
+  if (typeof rawOrderNumber !== "string" || typeof rawEmail !== "string") return null;
 
   const orderNumber = rawOrderNumber.trim().toUpperCase();
   const email = rawEmail.trim().toLowerCase();
-  const trackingCode = rawTrackingCode.trim().toLowerCase();
-  if (!/^[A-Z0-9-]{1,40}$/.test(orderNumber)) return null;
-  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
-  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(trackingCode)) return null;
+  if (!ORDER_NUMBER_REGEX.test(orderNumber)) return null;
+  if (email.length > 254 || !EMAIL_REGEX.test(email)) return null;
 
-  return { orderNumber, email, trackingCode };
+  return { orderNumber, email };
 }
+
+export const normalizeTrackingLookup = sanitizeTrackingInput;
 
 export function hasAdminMfaAssurance(level: unknown): boolean {
   return level === "aal2";
@@ -46,19 +43,6 @@ export function constantTimeTextEqual(left: string, right: string): boolean {
     difference |= left.charCodeAt(index) ^ right.charCodeAt(index);
   }
   return difference === 0;
-}
-
-export async function hashTrackingCode(trackingCode: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(trackingCode));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-export async function matchesTrackingCodeHash(
-  trackingCode: string,
-  expectedHash: string,
-): Promise<boolean> {
-  if (!/^[0-9a-f]{64}$/i.test(expectedHash)) return false;
-  return constantTimeTextEqual(await hashTrackingCode(trackingCode), expectedHash.toLowerCase());
 }
 
 export type RazorpayOrderPayment = Record<string, unknown> & {
