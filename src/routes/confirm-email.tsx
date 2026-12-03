@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { CheckCircle2, Mail, ShieldAlert, XCircle } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { recordGuestEmailDecisionFn } from "@/lib/razorpay.functions";
 
 const VERIFIED_GUEST_EMAIL_KEY = "amblaze_verified_guest_email";
 const VERIFICATION_CHANNEL = "amblaze_email_verification";
@@ -37,7 +38,7 @@ function broadcastVerificationEvent(payload: { type: "confirmed" | "denied"; ema
       channel.close();
     }
   } catch {
-    // Fallback to localStorage storage event already handled by caller
+    // Fallback handled by server DB verification + localStorage
   }
 }
 
@@ -45,6 +46,7 @@ function ConfirmEmailPage() {
   const [targetEmail, setTargetEmail] = useState("");
   const [decision, setDecision] = useState<DecisionState>("awaiting");
   const [busy, setBusy] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -64,19 +66,41 @@ function ConfirmEmailPage() {
 
   async function handleConfirm() {
     setBusy(true);
+    setErrorMessage(null);
     try {
       const { data } = await supabase.auth.getSession();
-      const verifiedEmail = (
-        data.session?.user?.email?.trim().toLowerCase() ||
-        targetEmail.trim().toLowerCase()
-      );
+      const accessToken = data.session?.access_token ?? null;
+      const verifiedEmail =
+        data.session?.user?.email?.trim().toLowerCase() || targetEmail.trim().toLowerCase();
 
-      if (typeof window !== "undefined" && verifiedEmail) {
+      if (!verifiedEmail) {
+        setErrorMessage("We could not detect the email address from this confirmation link.");
+        return;
+      }
+
+      // Persist verification in PostgreSQL so isolated mobile WebViews (Gmail / Apple Mail)
+      // sync reliably back to Chrome or Safari checkout tabs.
+      await recordGuestEmailDecisionFn({
+        data: {
+          email: verifiedEmail,
+          decision: "confirmed",
+          accessToken,
+        },
+      });
+
+      if (typeof window !== "undefined") {
         window.localStorage.setItem(VERIFIED_GUEST_EMAIL_KEY, verifiedEmail);
         broadcastVerificationEvent({ type: "confirmed", email: verifiedEmail });
       }
+
       setTargetEmail(verifiedEmail);
       setDecision("confirmed");
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : "Could not complete email confirmation. Please try again.",
+      );
     } finally {
       setBusy(false);
     }
@@ -84,14 +108,22 @@ function ConfirmEmailPage() {
 
   async function handleDeny() {
     setBusy(true);
+    setErrorMessage(null);
     try {
+      const cleanedEmail = targetEmail.trim().toLowerCase();
+      if (cleanedEmail) {
+        await recordGuestEmailDecisionFn({
+          data: {
+            email: cleanedEmail,
+            decision: "denied",
+          },
+        }).catch(() => undefined);
+      }
+
       await supabase.auth.signOut();
       if (typeof window !== "undefined") {
         window.localStorage.removeItem(VERIFIED_GUEST_EMAIL_KEY);
-        broadcastVerificationEvent({
-          type: "denied",
-          email: targetEmail.trim().toLowerCase(),
-        });
+        broadcastVerificationEvent({ type: "denied", email: cleanedEmail });
       }
       setDecision("denied");
     } finally {
@@ -117,6 +149,12 @@ function ConfirmEmailPage() {
             </div>
           )}
         </div>
+
+        {errorMessage && (
+          <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-center text-xs text-rose-200">
+            {errorMessage}
+          </div>
+        )}
 
         {decision === "awaiting" && (
           <div className="space-y-5">
@@ -152,7 +190,12 @@ function ConfirmEmailPage() {
             <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-sm text-emerald-300">
               <CheckCircle2 className="mx-auto mb-2 h-7 w-7 text-emerald-400" />
               <p className="font-semibold text-emerald-200">
-                Email Confirmed! You can now return to the checkout page.
+                Email verified! Switch back to your browser tab with your cart to complete checkout.
+              </p>
+              <p className="mt-2 text-xs leading-relaxed text-slate-300">
+                Your checkout page will unlock automatically. If you opened this link inside an
+                email app (like Gmail or Mail), switch back to Chrome or Safari so your saved bag
+                stays intact.
               </p>
             </div>
             <Link
