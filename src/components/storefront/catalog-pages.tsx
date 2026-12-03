@@ -35,6 +35,14 @@ import {
 } from "@/lib/catalog";
 import { useCart } from "./app-context";
 import { ProductGrid, ProductImage } from "./product";
+import {
+  FrequentlyBoughtTogetherWidget,
+  MobileStickyBuyBar,
+  PhoneCompatibilityWidget,
+  PincodeDeliveryWidget,
+  ProductVerifiedTrustStrip,
+  WhatsAppHelpFloat,
+} from "./product-conversion-widgets";
 
 export interface ShopSearchState {
   q: string;
@@ -436,6 +444,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   const { add, setQuantity: setCartQuantity, items, setCartOpen } = useCart();
   const router = useRouter();
   const [qty, setQty] = useState(1);
+  const buyBoxRef = useRef<HTMLDivElement | null>(null);
 
   const reviewsQuery = useQuery<ReviewItem[]>({
     queryKey: ["product-reviews", product?.id],
@@ -555,7 +564,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
         : "text-[#080D19]";
 
   return (
-    <main className="product-page">
+    <main className="product-page pb-20 md:pb-0">
       <div className="breadcrumbs">
         <Link to="/">Home</Link>
         <span>/</span>
@@ -629,7 +638,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
             </div>
           </div>
 
-          <div className="product-detail-actions">
+          <div ref={buyBoxRef} className="product-detail-actions">
             <Button
               type="button"
               size="lg"
@@ -650,6 +659,11 @@ export function ProductDetailPage({ slug }: { slug: string }) {
               Buy now <ArrowRight aria-hidden="true" />
             </Button>
           </div>
+
+          <ProductVerifiedTrustStrip />
+          <PincodeDeliveryWidget />
+          <PhoneCompatibilityWidget product={activeProduct} />
+          <FrequentlyBoughtTogetherWidget product={activeProduct} allProducts={products} />
 
           <div className="product-info-rule" />
 
@@ -754,6 +768,14 @@ export function ProductDetailPage({ slug }: { slug: string }) {
         </div>
         <ProductGrid products={related} />
       </section>
+
+      <MobileStickyBuyBar
+        product={activeProduct}
+        targetRef={buyBoxRef}
+        onAddToBag={addToBag}
+        onBuyNow={() => void buyNow()}
+      />
+      <WhatsAppHelpFloat productName={activeProduct.name} />
     </main>
   );
 }
