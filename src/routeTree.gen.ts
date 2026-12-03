@@ -20,6 +20,7 @@ import { Route as ReturnPolicyRouteImport } from './routes/return-policy'
 import { Route as ShippingPolicyRouteImport } from './routes/shipping-policy'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as TrackOrderRouteImport } from './routes/track-order'
+import { Route as WarrantyRouteImport } from './routes/warranty'
 import { Route as AccountIndexRouteImport } from './routes/account/index'
 import { Route as AccountOrdersRouteImport } from './routes/account/orders'
 import { Route as AccountProfileRouteImport } from './routes/account/profile'
@@ -27,7 +28,6 @@ import { Route as AdminIndexRouteImport } from './routes/admin/index'
 import { Route as ProductSlugRouteImport } from './routes/product/$slug'
 import { Route as ShopChar123CategoryChar125RouteImport } from './routes/shop/{-$category}'
 import { Route as ApiPublicRazorpayWebhookRouteImport } from './routes/api/public/razorpay-webhook'
-import { Route as SrcRoutesWarrantyRouteImport } from './routes/src/routes/warranty'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -84,6 +84,11 @@ const TrackOrderRoute = TrackOrderRouteImport.update({
   path: '/track-order',
   getParentRoute: () => rootRouteImport,
 } as any)
+const WarrantyRoute = WarrantyRouteImport.update({
+  id: '/warranty',
+  path: '/warranty',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AccountIndexRoute = AccountIndexRouteImport.update({
   id: '/account/',
   path: '/account/',
@@ -121,11 +126,6 @@ const ApiPublicRazorpayWebhookRoute =
     path: '/api/public/razorpay-webhook',
     getParentRoute: () => rootRouteImport,
   } as any)
-const SrcRoutesWarrantyRoute = SrcRoutesWarrantyRouteImport.update({
-  id: '/src/routes/warranty',
-  path: '/src/routes/warranty',
-  getParentRoute: () => rootRouteImport,
-} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -139,6 +139,7 @@ export interface FileRoutesByFullPath {
   '/shipping-policy': typeof ShippingPolicyRoute
   '/terms': typeof TermsRoute
   '/track-order': typeof TrackOrderRoute
+  '/warranty': typeof WarrantyRoute
   '/account/orders': typeof AccountOrdersRoute
   '/account/profile': typeof AccountProfileRoute
   '/product/$slug': typeof ProductSlugRoute
@@ -146,7 +147,6 @@ export interface FileRoutesByFullPath {
   '/account/': typeof AccountIndexRoute
   '/admin/': typeof AdminIndexRoute
   '/api/public/razorpay-webhook': typeof ApiPublicRazorpayWebhookRoute
-  '/src/routes/warranty': typeof SrcRoutesWarrantyRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -160,6 +160,7 @@ export interface FileRoutesByTo {
   '/shipping-policy': typeof ShippingPolicyRoute
   '/terms': typeof TermsRoute
   '/track-order': typeof TrackOrderRoute
+  '/warranty': typeof WarrantyRoute
   '/account/orders': typeof AccountOrdersRoute
   '/account/profile': typeof AccountProfileRoute
   '/product/$slug': typeof ProductSlugRoute
@@ -167,7 +168,6 @@ export interface FileRoutesByTo {
   '/account': typeof AccountIndexRoute
   '/admin': typeof AdminIndexRoute
   '/api/public/razorpay-webhook': typeof ApiPublicRazorpayWebhookRoute
-  '/src/routes/warranty': typeof SrcRoutesWarrantyRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -182,6 +182,7 @@ export interface FileRoutesById {
   '/shipping-policy': typeof ShippingPolicyRoute
   '/terms': typeof TermsRoute
   '/track-order': typeof TrackOrderRoute
+  '/warranty': typeof WarrantyRoute
   '/account/orders': typeof AccountOrdersRoute
   '/account/profile': typeof AccountProfileRoute
   '/product/$slug': typeof ProductSlugRoute
@@ -189,7 +190,6 @@ export interface FileRoutesById {
   '/account/': typeof AccountIndexRoute
   '/admin/': typeof AdminIndexRoute
   '/api/public/razorpay-webhook': typeof ApiPublicRazorpayWebhookRoute
-  '/src/routes/warranty': typeof SrcRoutesWarrantyRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -205,6 +205,7 @@ export interface FileRouteTypes {
     | '/shipping-policy'
     | '/terms'
     | '/track-order'
+    | '/warranty'
     | '/account/orders'
     | '/account/profile'
     | '/product/$slug'
@@ -212,7 +213,6 @@ export interface FileRouteTypes {
     | '/account/'
     | '/admin/'
     | '/api/public/razorpay-webhook'
-    | '/src/routes/warranty'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -226,6 +226,7 @@ export interface FileRouteTypes {
     | '/shipping-policy'
     | '/terms'
     | '/track-order'
+    | '/warranty'
     | '/account/orders'
     | '/account/profile'
     | '/product/$slug'
@@ -233,7 +234,6 @@ export interface FileRouteTypes {
     | '/account'
     | '/admin'
     | '/api/public/razorpay-webhook'
-    | '/src/routes/warranty'
   id:
     | '__root__'
     | '/'
@@ -247,6 +247,7 @@ export interface FileRouteTypes {
     | '/shipping-policy'
     | '/terms'
     | '/track-order'
+    | '/warranty'
     | '/account/orders'
     | '/account/profile'
     | '/product/$slug'
@@ -254,7 +255,6 @@ export interface FileRouteTypes {
     | '/account/'
     | '/admin/'
     | '/api/public/razorpay-webhook'
-    | '/src/routes/warranty'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -269,6 +269,7 @@ export interface RootRouteChildren {
   ShippingPolicyRoute: typeof ShippingPolicyRoute
   TermsRoute: typeof TermsRoute
   TrackOrderRoute: typeof TrackOrderRoute
+  WarrantyRoute: typeof WarrantyRoute
   AccountOrdersRoute: typeof AccountOrdersRoute
   AccountProfileRoute: typeof AccountProfileRoute
   ProductSlugRoute: typeof ProductSlugRoute
@@ -276,7 +277,6 @@ export interface RootRouteChildren {
   AccountIndexRoute: typeof AccountIndexRoute
   AdminIndexRoute: typeof AdminIndexRoute
   ApiPublicRazorpayWebhookRoute: typeof ApiPublicRazorpayWebhookRoute
-  SrcRoutesWarrantyRoute: typeof SrcRoutesWarrantyRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -358,6 +358,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof TrackOrderRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/warranty': {
+      id: '/warranty'
+      path: '/warranty'
+      fullPath: '/warranty'
+      preLoaderRoute: typeof WarrantyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/account/': {
       id: '/account/'
       path: '/account'
@@ -407,13 +414,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPublicRazorpayWebhookRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/src/routes/warranty': {
-      id: '/src/routes/warranty'
-      path: '/src/routes/warranty'
-      fullPath: '/src/routes/warranty'
-      preLoaderRoute: typeof SrcRoutesWarrantyRouteImport
-      parentRoute: typeof rootRouteImport
-    }
   }
 }
 
@@ -429,6 +429,7 @@ const rootRouteChildren: RootRouteChildren = {
   ShippingPolicyRoute: ShippingPolicyRoute,
   TermsRoute: TermsRoute,
   TrackOrderRoute: TrackOrderRoute,
+  WarrantyRoute: WarrantyRoute,
   AccountOrdersRoute: AccountOrdersRoute,
   AccountProfileRoute: AccountProfileRoute,
   ProductSlugRoute: ProductSlugRoute,
@@ -436,7 +437,6 @@ const rootRouteChildren: RootRouteChildren = {
   AccountIndexRoute: AccountIndexRoute,
   AdminIndexRoute: AdminIndexRoute,
   ApiPublicRazorpayWebhookRoute: ApiPublicRazorpayWebhookRoute,
-  SrcRoutesWarrantyRoute: SrcRoutesWarrantyRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

@@ -8,3 +8,4 @@
 - [x] Resolve only the ten selected security findings covering payment confirmation, order ownership, exact-match tracking, admin MFA, and legacy endpoints.
 - [x] Add targeted security tests and update only the selected finding statuses.
 - [x] Fix the selected guest order privacy finding with a private per-order tracking code.
+- [x] Resolve the current preview typecheck errors without changing unrelated behavior.

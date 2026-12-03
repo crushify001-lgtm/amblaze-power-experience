@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { lookupOrderByTrackingFn, type LookupTrackingResult } from "@/lib/razorpay.functions";
 
-export const Route = createFileRoute("/src/routes/warranty")({
+export const Route = createFileRoute("/warranty")({
   head: () => ({
     meta: [
       { title: "Digital Warranty Registration | AMBLAZE" },

@@ -367,6 +367,7 @@ export function FrequentlyBoughtTogetherWidget({
   const imgB = productImage(companion);
 
   function handleAddBoth() {
+    if (!companion) return;
     add(product);
     add(companion);
     toast.success("Power Duo added to your bag!");
