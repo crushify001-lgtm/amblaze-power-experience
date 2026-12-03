@@ -1,7 +1,5 @@
 // Supabase Edge Function: supabase/functions/razorpay-webhook/index.ts
-// Handles BOTH:
-//   1. Post-checkout cryptographic HMAC-SHA256 verification (using RAZORPAY_CONNECTION_KEY / RAZORPAY_KEY_SECRET)
-//   2. Official Razorpay Server Webhooks (X-Razorpay-Signature verified with RAZORPAY_WEBHOOK_SECRET)
+// Accepts only official Razorpay webhooks signed with RAZORPAY_WEBHOOK_SECRET.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
@@ -41,17 +39,14 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
-    const RAZORPAY_KEY_SECRET =
-      Deno.env.get("RAZORPAY_CONNECTION_KEY") || Deno.env.get("RAZORPAY_KEY_SECRET");
-    const RAZORPAY_WEBHOOK_SECRET =
-      Deno.env.get("RAZORPAY_WEBHOOK_SECRET") || RAZORPAY_KEY_SECRET;
+    const RAZORPAY_WEBHOOK_SECRET = Deno.env.get("RAZORPAY_WEBHOOK_SECRET");
     const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
     const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 
-    if (!RAZORPAY_KEY_SECRET || !SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
+    if (!RAZORPAY_WEBHOOK_SECRET || !SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
       return new Response(
         JSON.stringify({
-          error: "Missing Razorpay or Supabase server secrets (expected RAZORPAY_CONNECTION_KEY).",
+          error: "Missing Razorpay webhook or database server configuration.",
         }),
         { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
       );
@@ -61,65 +56,91 @@ Deno.serve(async (req: Request) => {
     const webhookSig = req.headers.get("x-razorpay-signature");
     const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
-    let verifiedRazorpayOrderId: string | null = null;
-    let verifiedPaymentId: string | null = null;
+    if (!webhookSig) {
+      return new Response(JSON.stringify({ error: "A signed payment webhook is required." }), {
+        status: 401,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
 
-    if (webhookSig && RAZORPAY_WEBHOOK_SECRET) {
-      // Path A: Official Razorpay Webhook
-      const expected = await hmacSha256Hex(RAZORPAY_WEBHOOK_SECRET, rawBody);
-      if (!timingSafeEqual(expected, webhookSig)) {
-        return new Response(JSON.stringify({ error: "Invalid webhook signature." }), {
-          status: 401,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
+    const expected = await hmacSha256Hex(RAZORPAY_WEBHOOK_SECRET, rawBody);
+    if (!timingSafeEqual(expected, webhookSig)) {
+      return new Response(JSON.stringify({ error: "Invalid webhook signature." }), {
+        status: 401,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
 
-      const payload = JSON.parse(rawBody) as {
-        event?: string;
-        payload?: {
-          payment?: { entity?: { id?: string; order_id?: string } };
-          order?: { entity?: { id?: string } };
+    const payload = JSON.parse(rawBody) as {
+      event?: string;
+      payload?: {
+        payment?: {
+          entity?: {
+            id?: string;
+            order_id?: string;
+            amount?: number;
+            currency?: string;
+            status?: string;
+          };
+        };
+        order?: {
+          entity?: {
+            id?: string;
+            amount?: number;
+            amount_paid?: number;
+            currency?: string;
+            status?: string;
+          };
         };
       };
+    };
 
-      if (payload.event !== "payment.captured" && payload.event !== "order.paid") {
+    let verifiedRazorpayOrderId: string | null = null;
+    let verifiedPaymentId: string | null = null;
+    let capturedAmountPaise: number | null = null;
+    let capturedCurrency: string | null = null;
+
+    if (payload.event === "payment.captured") {
+      const payment = payload.payload?.payment?.entity;
+      if (
+        payment?.status !== "captured" ||
+        typeof payment.order_id !== "string" ||
+        typeof payment.id !== "string" ||
+        typeof payment.amount !== "number" ||
+        typeof payment.currency !== "string"
+      ) {
         return new Response(JSON.stringify({ ignored: true }), {
           status: 200,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }
-
-      verifiedRazorpayOrderId =
-        payload.payload?.payment?.entity?.order_id ?? payload.payload?.order?.entity?.id ?? null;
-      verifiedPaymentId = payload.payload?.payment?.entity?.id ?? null;
+      verifiedRazorpayOrderId = payment.order_id;
+      verifiedPaymentId = payment.id;
+      capturedAmountPaise = payment.amount;
+      capturedCurrency = payment.currency;
+    } else if (payload.event === "order.paid") {
+      const order = payload.payload?.order?.entity;
+      if (
+        order?.status !== "paid" ||
+        typeof order.id !== "string" ||
+        typeof order.amount !== "number" ||
+        typeof order.amount_paid !== "number" ||
+        order.amount_paid !== order.amount ||
+        typeof order.currency !== "string"
+      ) {
+        return new Response(JSON.stringify({ ignored: true }), {
+          status: 200,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      verifiedRazorpayOrderId = order.id;
+      capturedAmountPaise = order.amount_paid;
+      capturedCurrency = order.currency;
     } else {
-      // Path B: Client post-checkout verification (cryptographically verified with RAZORPAY_CONNECTION_KEY)
-      const body = JSON.parse(rawBody) as {
-        razorpay_order_id?: string;
-        razorpay_payment_id?: string;
-        razorpay_signature?: string;
-      };
-
-      if (!body.razorpay_order_id || !body.razorpay_payment_id || !body.razorpay_signature) {
-        return new Response(JSON.stringify({ error: "Missing Razorpay verification fields." }), {
-          status: 400,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
-
-      const expected = await hmacSha256Hex(
-        RAZORPAY_KEY_SECRET,
-        `${body.razorpay_order_id}|${body.razorpay_payment_id}`,
-      );
-      if (!timingSafeEqual(expected, body.razorpay_signature)) {
-        return new Response(JSON.stringify({ error: "Payment signature verification failed." }), {
-          status: 401,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
-
-      verifiedRazorpayOrderId = body.razorpay_order_id;
-      verifiedPaymentId = body.razorpay_payment_id;
+      return new Response(JSON.stringify({ ignored: true }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
     }
 
     if (!verifiedRazorpayOrderId) {
@@ -136,7 +157,7 @@ Deno.serve(async (req: Request) => {
 
     const { data: paymentRow } = await supabase
       .from("payments")
-      .select("id, order_id, status")
+      .select("id, order_id, status, amount_inr")
       .or(lookupFilter)
       .maybeSingle();
 
@@ -147,13 +168,22 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    if (
+      capturedCurrency !== "INR" ||
+      capturedAmountPaise !== paymentRow.amount_inr * 100
+    ) {
+      return new Response(JSON.stringify({ received: true, ignored: "amount_mismatch" }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     // Idempotent: only mark paid once
     if (paymentRow.status !== "paid") {
       await supabase
         .from("payments")
         .update({
           status: "paid",
-          gateway_reference: verifiedPaymentId ?? verifiedRazorpayOrderId,
         })
         .eq("id", paymentRow.id);
 

@@ -27,7 +27,6 @@ interface CreateOrderBody {
     pinCode: string;
     deliveryNotes?: string;
   };
-  userId?: string | null;
 }
 
 Deno.serve(async (req: Request) => {
@@ -62,6 +61,30 @@ Deno.serve(async (req: Request) => {
     }
 
     const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+    let verifiedUserId: string | null = null;
+    const authorization = req.headers.get("authorization");
+    if (authorization) {
+      const bearerToken = /^Bearer\s+(.+)$/i.exec(authorization)?.[1];
+      if (!bearerToken) {
+        return new Response(JSON.stringify({ error: "Invalid authorization header." }), {
+          status: 401,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
+      const isPublishableKey = bearerToken.startsWith("sb_publishable_");
+      if (bearerToken !== anonKey && !isPublishableKey) {
+        const { data: authData, error: authError } = await supabase.auth.getUser(bearerToken);
+        if (authError || !authData.user) {
+          return new Response(JSON.stringify({ error: "Invalid user session." }), {
+            status: 401,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        verifiedUserId = authData.user.id;
+      }
+    }
 
     // 1. Fetch authoritative prices & stock from DB
     const slugs = body.items.map((i) => i.slug);
@@ -149,7 +172,7 @@ Deno.serve(async (req: Request) => {
     const { data: order, error: orderError } = await supabase
       .from("orders")
       .insert({
-        user_id: body.userId ?? null,
+        user_id: verifiedUserId,
         recipient_name: body.customer.fullName.trim(),
         email: body.customer.email.trim().toLowerCase(),
         phone: body.customer.phone.trim(),

@@ -482,6 +482,7 @@ export type Database = {
           currency: string
           gateway: string
           gateway_reference: string | null
+          guest_confirmation_token_hash: string | null
           id: string
           order_id: string
           status: Database["public"]["Enums"]["payment_status"]
@@ -494,6 +495,7 @@ export type Database = {
           currency?: string
           gateway?: string
           gateway_reference?: string | null
+          guest_confirmation_token_hash?: string | null
           id?: string
           order_id: string
           status?: Database["public"]["Enums"]["payment_status"]
@@ -505,6 +507,7 @@ export type Database = {
           currency?: string
           gateway?: string
           gateway_reference?: string | null
+          guest_confirmation_token_hash?: string | null
           id?: string
           order_id?: string
           status?: Database["public"]["Enums"]["payment_status"]

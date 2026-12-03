@@ -8,6 +8,13 @@
       "when": 1795846513601,
       "tag": "0000_create_amblaze_commerce_schema",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796291045656,
+      "tag": "0001_secure_admin_orders_and_guest_payment_confirmation",
+      "breakpoints": true
     }
   ]
 }

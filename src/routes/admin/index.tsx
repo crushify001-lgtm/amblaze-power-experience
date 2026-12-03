@@ -47,6 +47,7 @@ import {
 import { supabase } from "@/integrations/supabase/client";
 import type { Database, Json, Tables } from "@/integrations/supabase/types";
 import { formatPrice, settingText } from "@/lib/catalog";
+import { hasAdminMfaAssurance } from "@/lib/security-guards";
 import type { PromotionalBanner } from "@/components/storefront/top-banner-slider";
 
 export const Route = createFileRoute("/admin/")({
@@ -234,6 +235,14 @@ function AdminVaultRoute() {
     if (error) {
       setTotpCode("");
       toast.error("Incorrect authenticator code. Try the current 6-digit code.");
+      return;
+    }
+
+    const { data: assuranceData, error: assuranceError } =
+      await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (assuranceError || !hasAdminMfaAssurance(assuranceData.currentLevel)) {
+      setTotpCode("");
+      toast.error("Authenticator verification is required to unlock admin access.");
       return;
     }
 
