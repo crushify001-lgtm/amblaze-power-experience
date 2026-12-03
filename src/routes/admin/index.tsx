@@ -1,3 +1,4 @@
+```react
 import { useMemo, useState, type FormEvent } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -50,7 +51,6 @@ import { formatPrice, settingText } from "@/lib/catalog";
 import { hasAdminMfaAssurance } from "@/lib/security-guards";
 import type { PromotionalBanner } from "@/components/storefront/top-banner-slider";
 import { AdminWarrantiesTab } from "@/components/admin/warranties-tab";
-import { adminUpdateDeliveredAtFn } from "@/lib/warranty.functions";
 
 export const Route = createFileRoute("/admin/")({
   head: () => ({
@@ -532,6 +532,7 @@ function UnlockedAdminConsole({
 
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
   const [stockDrafts, setStockDrafts] = useState<Record<string, string>>({});
+  const [deliveredDateDrafts, setDeliveredDateDrafts] = useState<Record<string, string>>({});
 
   // Add Product modal
   const [addOpen, setAddOpen] = useState(false);
@@ -628,6 +629,7 @@ function UnlockedAdminConsole({
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["admin-products"] }),
       queryClient.invalidateQueries({ queryKey: ["admin-orders"] }),
+      queryClient.invalidateQueries({ queryKey: ["admin-warranties"] }),
       queryClient.invalidateQueries({ queryKey: ["admin-reviews"] }),
       queryClient.invalidateQueries({ queryKey: ["admin-coupons"] }),
       queryClient.invalidateQueries({ queryKey: ["admin-banners"] }),
@@ -867,9 +869,13 @@ function UnlockedAdminConsole({
 
   async function updateOrderStatus(order: OrderWithItems, nextStatus: OrderStatus) {
     setBusyKey(`order-${order.id}`);
+    const updatePayload =
+      nextStatus === "delivered"
+        ? { status: nextStatus, delivered_at: order.delivered_at ?? new Date().toISOString() }
+        : { status: nextStatus };
     const { data, error } = await supabase
       .from("orders")
-      .update({ status: nextStatus })
+      .update(updatePayload as never)
       .eq("id", order.id)
       .select("id");
     setBusyKey(null);
@@ -890,23 +896,24 @@ function UnlockedAdminConsole({
   }
 
   async function updateOrderDeliveredAt(order: OrderWithItems, dateValue: string) {
-    if (!dateValue) return;
+    const cleaned = dateValue.trim();
+    if (!cleaned) {
+      toast.error("Pick a delivery date first.");
+      return;
+    }
     setBusyKey(`delivered-${order.id}`);
     try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      const token = sessionData.session?.access_token;
-      if (!token) {
-        toast.error("Admin session expired. Please sign in again.");
+      const isoDate = new Date(`${cleaned}T12:00:00.000Z`).toISOString();
+      const { data, error } = await supabase
+        .from("orders")
+        .update({ delivered_at: isoDate } as never)
+        .eq("id", order.id)
+        .select("id");
+      if (error || !data?.length) {
+        toast.error(error?.message ?? "Could not save delivery date. Check admin permissions.");
         return;
       }
-      const isoDate = new Date(`${dateValue}T12:00:00.000Z`).toISOString();
-      const res = await adminUpdateDeliveredAtFn({
-        data: { accessToken: token, orderId: order.id, deliveredAt: isoDate },
-      });
-      if (!res.ok) {
-        toast.error(res.error ?? "Could not update delivery date.");
-        return;
-      }
+      setDeliveredDateDrafts((prev) => ({ ...prev, [order.id]: cleaned }));
       toast.success(`Delivery date updated for ${order.order_number}.`);
       await syncStorefront();
     } finally {
@@ -1574,20 +1581,42 @@ function UnlockedAdminConsole({
                     </div>
 
                     {order.status === "delivered" && (
-                      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-3.5 py-2 text-xs text-slate-300">
+                      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-3.5 py-2.5 text-xs text-slate-300">
                         <span className="font-semibold text-emerald-300">Delivered Date:</span>
                         <input
                           type="date"
                           aria-label={`Delivered date for ${order.order_number}`}
-                          defaultValue={
-                            order.delivered_at
+                          value={
+                            deliveredDateDrafts[order.id] ??
+                            (order.delivered_at
                               ? new Date(order.delivered_at).toISOString().slice(0, 10)
-                              : ""
+                              : "")
                           }
                           disabled={busyKey === `delivered-${order.id}`}
-                          onChange={(e) => void updateOrderDeliveredAt(order, e.target.value)}
+                          onChange={(e) =>
+                            setDeliveredDateDrafts((prev) => ({
+                              ...prev,
+                              [order.id]: e.target.value,
+                            }))
+                          }
                           className="h-8 rounded-lg border border-white/15 bg-[#060A13] px-2.5 text-xs text-white"
                         />
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busyKey === `delivered-${order.id}`}
+                          onClick={() => {
+                            const nextVal =
+                              deliveredDateDrafts[order.id] ??
+                              (order.delivered_at
+                                ? new Date(order.delivered_at).toISOString().slice(0, 10)
+                                : "");
+                            void updateOrderDeliveredAt(order, nextVal);
+                          }}
+                          className="h-8 rounded-lg bg-emerald-600 px-3 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                        >
+                          {busyKey === `delivered-${order.id}` ? "Saving..." : "Save Date"}
+                        </Button>
                         <span className="text-[11px] text-slate-400">
                           (Controls the 7-day return window &amp; +3M warranty unlock date)
                         </span>
@@ -2196,3 +2225,4 @@ function UnlockedAdminConsole({
     </main>
   );
 }
+```
