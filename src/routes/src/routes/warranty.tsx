@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { lookupOrderByTrackingFn, type LookupTrackingResult } from "@/lib/razorpay.functions";
 
-export const Route = createFileRoute("/warranty")({
+export const Route = createFileRoute("/src/routes/warranty")({
   head: () => ({
     meta: [
       { title: "Digital Warranty Registration | AMBLAZE" },
@@ -32,6 +32,7 @@ interface ActivatedWarranty {
 function WarrantyRegistrationPage() {
   const [orderNumber, setOrderNumber] = useState("");
   const [email, setEmail] = useState("");
+  const [trackingCode, setTrackingCode] = useState("");
   const [purchaseDate, setPurchaseDate] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [certificate, setCertificate] = useState<ActivatedWarranty | null>(null);
@@ -41,16 +42,17 @@ function WarrantyRegistrationPage() {
     event.preventDefault();
     const cleanedOrder = orderNumber.trim().toUpperCase();
     const cleanedEmail = email.trim().toLowerCase();
+    const cleanedTrackingCode = trackingCode.trim();
 
-    if (!cleanedOrder || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail) || !purchaseDate) {
-      toast.error("Please enter your Order Number, checkout Email, and Purchase Date.");
+    if (!cleanedOrder || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail) || !cleanedTrackingCode || !purchaseDate) {
+      toast.error("Please enter your Order Number, checkout Email, private tracking code, and Purchase Date.");
       return;
     }
 
     setSubmitting(true);
     try {
       const order = await lookupOrderByTrackingFn({
-        data: { orderNumber: cleanedOrder, email: cleanedEmail },
+        data: { orderNumber: cleanedOrder, email: cleanedEmail, trackingCode: cleanedTrackingCode },
       });
       setSubmitting(false);
 
@@ -209,6 +211,19 @@ function WarrantyRegistrationPage() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
+              />
+            </div>
+
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label htmlFor="warranty-tracking-code">Private Tracking Code *</Label>
+              <Input
+                id="warranty-tracking-code"
+                type="password"
+                autoComplete="off"
+                className="h-11 font-mono"
+                value={trackingCode}
+                onChange={(e) => setTrackingCode(e.target.value)}
+                placeholder="Enter the code shown after checkout"
               />
             </div>
 

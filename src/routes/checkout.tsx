@@ -130,6 +130,7 @@ interface CheckoutFormState {
 
 interface ConfirmedOrderSummary {
   orderNumber: string;
+  trackingCode: string;
   email: string;
   destination: string;
   totalPaid: number;
@@ -156,6 +157,7 @@ function CheckoutPage() {
   const [submitting, setSubmitting] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState<ConfirmedOrderSummary | null>(null);
   const [copiedOrder, setCopiedOrder] = useState(false);
+  const [copiedTrackingCode, setCopiedTrackingCode] = useState(false);
 
   // Guest Email OTP State
   const [guestEmailVerified, setGuestEmailVerified] = useState(false);
@@ -619,6 +621,7 @@ function CheckoutPage() {
               }
               setConfirmedOrder({
                 orderNumber: orderData.orderNumber,
+                trackingCode: orderData.trackingCode,
                 email: snapshotEmail,
                 destination: snapshotDestination,
                 totalPaid: snapshotTotal,
@@ -656,6 +659,13 @@ function CheckoutPage() {
     setCopiedOrder(true);
     toast.success("Order number copied to clipboard!");
     window.setTimeout(() => setCopiedOrder(false), 2500);
+  }
+
+  function handleCopyTrackingCode(trackingCode: string) {
+    void navigator.clipboard?.writeText(trackingCode);
+    setCopiedTrackingCode(true);
+    toast.success("Private tracking code copied!");
+    window.setTimeout(() => setCopiedTrackingCode(false), 2500);
   }
 
   // Upgraded "Save Your Order Number" Confirmation Screen
@@ -698,12 +708,38 @@ function CheckoutPage() {
                 )}
               </button>
             </div>
+            <div className="mt-4 border-t border-white/15 pt-4">
+              <p className="text-[11px] font-semibold uppercase tracking-widest text-slate-300">
+                Private Tracking Code
+              </p>
+              <div className="mt-2 flex flex-wrap items-center justify-center gap-3">
+                <span className="break-all font-mono text-sm font-semibold text-white sm:text-base">
+                  {confirmedOrder.trackingCode}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleCopyTrackingCode(confirmedOrder.trackingCode)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/15 px-3.5 text-xs font-semibold text-white transition hover:bg-white/25"
+                >
+                  {copiedTrackingCode ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-400" /> Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" /> Copy code
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
           </div>
 
           {/* Friendly Save Reminder Banner */}
           <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-left text-xs leading-relaxed text-amber-950">
-            <strong>Please save this order number.</strong> You will need your Order Number and
-            Email (<strong>{confirmedOrder.email}</strong>) to track your package delivery.
+            <strong>Please save both your order number and private tracking code.</strong> You will
+            need them with your checkout email (<strong>{confirmedOrder.email}</strong>) to view
+            order details. The code is not included in the tracking link.
           </div>
 
           {/* Quick Order Summary */}

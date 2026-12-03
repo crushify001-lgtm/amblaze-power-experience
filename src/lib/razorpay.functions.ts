@@ -1,4 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
+import {
+  hashTrackingCode,
+  matchesTrackingCodeHash,
+  normalizeTrackingLookup,
+} from "@/lib/security-guards";
 
 export interface RazorpayCartItemInput {
   slug: string;
@@ -28,6 +33,7 @@ export interface CreateRazorpayOrderResult {
   amountPaise: number;
   currency: string;
   keyId: string;
+  trackingCode: string;
 }
 
 export interface VerifyRazorpayPaymentInput {
@@ -46,6 +52,7 @@ export interface VerifyRazorpayPaymentResult {
 export interface LookupTrackingInput {
   orderNumber: string;
   email: string;
+  trackingCode: string;
 }
 
 export interface LookupTrackingResult {
@@ -309,6 +316,7 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
     }
 
     // 5. Record unpaid payment intent in public.payments
+    const trackingCode = crypto.randomUUID();
     const { error: payInsertErr } = await supabaseAdmin.from("payments").insert({
       order_id: order.id,
       amount_inr: grandTotalInr,
@@ -316,6 +324,7 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
       gateway: "razorpay",
       gateway_reference: rzpJson.id,
       status: "unpaid",
+      guest_confirmation_token_hash: await hashTrackingCode(trackingCode),
     });
     if (payInsertErr) {
       throw new Error(`Failed to record payment intent: ${payInsertErr.message}`);
@@ -328,6 +337,7 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
       amountPaise,
       currency: "INR",
       keyId,
+      trackingCode,
     };
   });
 
@@ -522,28 +532,48 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
   });
 
 export const lookupOrderByTrackingFn = createServerFn({ method: "POST" })
-  .inputValidator((data: LookupTrackingInput) => data)
+  .inputValidator((data: unknown): LookupTrackingInput => {
+    const lookup = normalizeTrackingLookup(data);
+    if (!lookup) throw new Error("Enter a valid order number, checkout email, and tracking code.");
+    return lookup;
+  })
   .handler(async ({ data }): Promise<LookupTrackingResult | null> => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    const cleanedOrder = data.orderNumber.trim();
-    const cleanedEmail = data.email.trim().toLowerCase();
-    if (!cleanedOrder || !cleanedEmail) {
+    const { data: orderReference, error: orderReferenceError } = await supabaseAdmin
+      .from("orders")
+      .select("id")
+      .eq("order_number", data.orderNumber)
+      .eq("email", data.email)
+      .maybeSingle();
+
+    if (orderReferenceError || !orderReference) {
       return null;
     }
 
-    const { data: order, error } = await supabaseAdmin
+    const { data: payment, error: paymentError } = await supabaseAdmin
+      .from("payments")
+      .select("guest_confirmation_token_hash")
+      .eq("order_id", orderReference.id)
+      .eq("gateway", "razorpay")
+      .not("guest_confirmation_token_hash", "is", null)
+      .maybeSingle();
+
+    if (paymentError || !payment?.guest_confirmation_token_hash) return null;
+
+    if (!(await matchesTrackingCodeHash(data.trackingCode, payment.guest_confirmation_token_hash))) {
+      return null;
+    }
+
+    const { data: order, error: orderError } = await supabaseAdmin
       .from("orders")
       .select(
         "order_number, status, payment_status, placed_at, subtotal_inr, total_inr, order_items(id, product_name, quantity, unit_price_inr)",
       )
-      .ilike("order_number", cleanedOrder)
-      .eq("email", cleanedEmail)
+      .eq("id", orderReference.id)
       .maybeSingle();
 
-    if (error || !order) {
-      return null;
-    }
+    if (orderError || !order) return null;
 
     return {
       order_number: order.order_number,

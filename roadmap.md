@@ -7,4 +7,4 @@
 - [ ] Keep original product media publicly viewable through managed project assets; the Cloud upload bucket must remain private because the workspace blocked public buckets.
 - [x] Resolve only the ten selected security findings covering payment confirmation, order ownership, exact-match tracking, admin MFA, and legacy endpoints.
 - [x] Add targeted security tests and update only the selected finding statuses.
-- [ ] Fix only the four newly selected security findings; guest tracking verification awaits customer approval.
+- [x] Fix the selected guest order privacy finding with a private per-order tracking code.

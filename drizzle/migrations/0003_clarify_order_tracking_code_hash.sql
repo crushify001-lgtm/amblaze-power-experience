@@ -1,0 +1,1 @@
+COMMENT ON COLUMN public.payments.guest_confirmation_token_hash IS 'SHA-256 hash of a private order access code used by the server to authorize guest payment confirmation and order detail lookups.';
