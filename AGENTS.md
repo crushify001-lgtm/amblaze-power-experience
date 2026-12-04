@@ -32,3 +32,5 @@ use the editor.
 Razorpay checkout uses client-safe `*.functions.ts` RPC wrappers, shared `*.server.ts` helpers, and a signed `/api/public/*` webhook; this keeps provider credentials server-side and makes payment confirmation reusable.
 
 Keep shared security input and authorization checks in `src/lib/security-guards.ts` so server handlers and their tests enforce the same rules.
+
+Guest email verification uses a per-request random challenge, stores only its hash, and is rechecked server-side at order creation so browser state cannot authorize a guest order.

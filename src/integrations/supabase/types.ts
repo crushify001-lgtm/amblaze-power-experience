@@ -318,6 +318,7 @@ export type Database = {
           email: string
           expires_at: string
           status: string
+          verification_token_hash: string | null
           verified_at: string
         }
         ComputedFields: never
@@ -325,12 +326,14 @@ export type Database = {
           email: string
           expires_at?: string
           status?: string
+          verification_token_hash?: string | null
           verified_at?: string
         }
         Update: {
           email?: string
           expires_at?: string
           status?: string
+          verification_token_hash?: string | null
           verified_at?: string
         }
         Relationships: []

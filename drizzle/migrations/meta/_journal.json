@@ -29,6 +29,13 @@
       "when": 1796306082550,
       "tag": "0003_clarify_order_tracking_code_hash",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796398459060,
+      "tag": "0004_secure_guest_email_and_admin_reads",
+      "breakpoints": true
     }
   ]
 }

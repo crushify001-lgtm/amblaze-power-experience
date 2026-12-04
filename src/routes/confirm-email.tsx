@@ -44,6 +44,7 @@ function broadcastVerificationEvent(payload: { type: "confirmed" | "denied"; ema
 
 function ConfirmEmailPage() {
   const [targetEmail, setTargetEmail] = useState("");
+  const [verificationToken, setVerificationToken] = useState("");
   const [decision, setDecision] = useState<DecisionState>("awaiting");
   const [busy, setBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -52,9 +53,11 @@ function ConfirmEmailPage() {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     const queryEmail = params.get("email")?.trim().toLowerCase() ?? "";
+    const queryToken = params.get("verificationToken") ?? "";
     if (queryEmail) {
       setTargetEmail(queryEmail);
     }
+    setVerificationToken(queryToken);
 
     void supabase.auth.getSession().then(({ data }) => {
       const sessionEmail = data.session?.user?.email?.trim().toLowerCase() ?? "";
@@ -70,10 +73,9 @@ function ConfirmEmailPage() {
     try {
       const { data } = await supabase.auth.getSession();
       const accessToken = data.session?.access_token ?? null;
-      const verifiedEmail =
-        data.session?.user?.email?.trim().toLowerCase() || targetEmail.trim().toLowerCase();
+      const verifiedEmail = data.session?.user?.email?.trim().toLowerCase() ?? "";
 
-      if (!verifiedEmail) {
+      if (!verifiedEmail || !accessToken || !verificationToken) {
         setErrorMessage("We could not detect the email address from this confirmation link.");
         return;
       }
@@ -85,6 +87,7 @@ function ConfirmEmailPage() {
           email: verifiedEmail,
           decision: "confirmed",
           accessToken,
+          verificationToken,
         },
       });
 
@@ -111,14 +114,21 @@ function ConfirmEmailPage() {
     setErrorMessage(null);
     try {
       const cleanedEmail = targetEmail.trim().toLowerCase();
-      if (cleanedEmail) {
-        await recordGuestEmailDecisionFn({
-          data: {
-            email: cleanedEmail,
-            decision: "denied",
-          },
-        }).catch(() => undefined);
+      const { data } = await supabase.auth.getSession();
+      const accessToken = data.session?.access_token ?? "";
+      const sessionEmail = data.session?.user?.email?.trim().toLowerCase() ?? "";
+      if (!cleanedEmail || !accessToken || !verificationToken || sessionEmail !== cleanedEmail) {
+        throw new Error("Open the confirmation link from the email address being verified.");
       }
+
+      await recordGuestEmailDecisionFn({
+        data: {
+          email: cleanedEmail,
+          decision: "denied",
+          accessToken,
+          verificationToken,
+        },
+      });
 
       await supabase.auth.signOut();
       if (typeof window !== "undefined") {
@@ -126,6 +136,10 @@ function ConfirmEmailPage() {
         broadcastVerificationEvent({ type: "denied", email: cleanedEmail });
       }
       setDecision("denied");
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Could not cancel this confirmation request.",
+      );
     } finally {
       setBusy(false);
     }

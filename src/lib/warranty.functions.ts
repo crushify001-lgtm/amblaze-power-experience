@@ -1,4 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
+import {
+  canRegisterWarrantyForOrder,
+  projectPublicWarrantyVerification,
+  type PublicWarrantyVerification,
+} from "@/lib/security-guards";
 
 export interface WarrantyRecord {
   id: string;
@@ -106,17 +111,7 @@ export const registerItemWarrantyFn = createServerFn({ method: "POST" })
     const userEmail = (userData.user.email ?? "").trim().toLowerCase();
     const warrantiesDb = supabaseAdmin as unknown as WarrantiesTableClient;
 
-    // 1. Idempotency check: if already registered for this order_item_id, return existing record
-    const existingRes = await warrantiesDb
-      .from("warranties")
-      .select("*")
-      .eq("order_item_id", data.orderItemId)
-      .maybeSingle();
-    if (existingRes.data) {
-      return existingRes.data;
-    }
-
-    // 2. Verify order ownership, payment, delivery, and 7-day return window completion
+    // Verify order ownership, payment, delivery, and 7-day return window completion.
     const { data: order, error: orderErr } = await supabaseAdmin
       .from("orders")
       .select("id, user_id, order_number, recipient_name, email, phone, status, payment_status, placed_at, delivered_at")
@@ -127,8 +122,13 @@ export const registerItemWarrantyFn = createServerFn({ method: "POST" })
       throw new Error("Order not found.");
     }
 
-    const ownsOrder =
-      order.user_id === userId || (order.email ?? "").trim().toLowerCase() === userEmail;
+    const ownsOrder = canRegisterWarrantyForOrder(
+      order.user_id,
+      userId,
+      order.email ?? null,
+      userData.user.email ?? null,
+      userData.user.email_confirmed_at,
+    );
     if (!ownsOrder) {
       throw new Error("You are not authorized to register warranty for this order.");
     }
@@ -150,7 +150,7 @@ export const registerItemWarrantyFn = createServerFn({ method: "POST" })
       );
     }
 
-    // 3. Verify the order item belongs to this order
+    // Verify the order item belongs to this order before any warranty read.
     const { data: item, error: itemErr } = await supabaseAdmin
       .from("order_items")
       .select("id, order_id, product_name, product_slug")
@@ -162,7 +162,16 @@ export const registerItemWarrantyFn = createServerFn({ method: "POST" })
       throw new Error("Order item not found.");
     }
 
-    // 4. Generate unique warranty number and insert
+    const existingRes = await warrantiesDb
+      .from("warranties")
+      .select("*")
+      .eq("order_item_id", item.id)
+      .maybeSingle();
+    if (existingRes.data) {
+      return existingRes.data;
+    }
+
+    // Generate a unique warranty number and insert.
     const nowIso = new Date().toISOString();
     const expiresIso = addSixMonths(deliveredIso);
 
@@ -208,7 +217,7 @@ export const listUserWarrantiesFn = createServerFn({ method: "POST" })
 
     const warrantiesDb = supabaseAdmin as unknown as WarrantiesTableClient;
     const email = (userData.user.email ?? "").trim().toLowerCase();
-    const filter = email
+    const filter = email && userData.user.email_confirmed_at
       ? `user_id.eq.${userData.user.id},customer_email.eq.${email}`
       : `user_id.eq.${userData.user.id}`;
 
@@ -223,7 +232,7 @@ export const listUserWarrantiesFn = createServerFn({ method: "POST" })
 
 export const verifyWarrantyPublicFn = createServerFn({ method: "POST" })
   .inputValidator((data: { warrantyNumber: string }) => data)
-  .handler(async ({ data }): Promise<WarrantyRecord | null> => {
+  .handler(async ({ data }): Promise<PublicWarrantyVerification | null> => {
     const cleaned = data.warrantyNumber.trim().toUpperCase();
     if (!/^AMB-WRT-\d{4}-[A-Z0-9]{6}$/.test(cleaned)) {
       return null;
@@ -232,11 +241,11 @@ export const verifyWarrantyPublicFn = createServerFn({ method: "POST" })
     const warrantiesDb = supabaseAdmin as unknown as WarrantiesTableClient;
     const res = await warrantiesDb
       .from("warranties")
-      .select("*")
+      .select("warranty_number, product_name, delivered_at, expires_at, status")
       .ilike("warranty_number", cleaned)
       .maybeSingle();
 
-    return res.data ?? null;
+    return res.data ? projectPublicWarrantyVerification(res.data) : null;
   });
 
 export const adminListWarrantiesFn = createServerFn({ method: "POST" })
@@ -301,7 +310,7 @@ export const adminUpdateDeliveredAtFn = createServerFn({ method: "POST" })
     const iso = new Date(data.deliveredAt).toISOString();
     const { error } = await supabaseAdmin
       .from("orders")
-      .update({ delivered_at: iso } as Record<string, unknown>)
+      .update({ delivered_at: iso })
       .eq("id", data.orderId);
     if (error) {
       throw new Error(error.message);

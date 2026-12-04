@@ -24,6 +24,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
 import { formatPrice, productsQueryOptions } from "@/lib/catalog";
+import { createGuestVerificationToken, isGuestVerificationToken } from "@/lib/security-guards";
 import {
   checkGuestEmailVerificationFn,
   createRazorpayOrderFn,
@@ -33,6 +34,7 @@ import { useAuth, useCart } from "@/components/storefront/app-context";
 
 const COUPON_STORAGE_KEY = "amblaze.coupon.v1";
 const OTP_COOLDOWN_KEY = "amblaze_otp_cooldown_expires_at";
+const GUEST_VERIFICATION_REQUEST_KEY = "amblaze_guest_verification_request";
 const VERIFIED_GUEST_EMAIL_KEY = "amblaze_verified_guest_email";
 const VERIFICATION_CHANNEL = "amblaze_email_verification";
 const LINK_COOLDOWN_SECONDS = 180;
@@ -157,6 +159,7 @@ function CheckoutPage() {
 
   // Guest Email Confirmation Link State
   const [guestEmailVerified, setGuestEmailVerified] = useState(false);
+  const [guestVerificationToken, setGuestVerificationToken] = useState<string | null>(null);
   const [linkSent, setLinkSent] = useState(false);
   const [sendingLink, setSendingLink] = useState(false);
   const [cooldownLeft, setCooldownLeft] = useState(0);
@@ -211,6 +214,40 @@ function CheckoutPage() {
       window.sessionStorage.removeItem(OTP_COOLDOWN_KEY);
     }
   }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const raw = window.sessionStorage.getItem(GUEST_VERIFICATION_REQUEST_KEY);
+    if (!raw) return;
+
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        window.sessionStorage.removeItem(GUEST_VERIFICATION_REQUEST_KEY);
+        return;
+      }
+      const request = parsed as Record<string, unknown>;
+      const requestEmail = request["email"];
+      const requestToken = request["token"];
+      const expiresAt = request["expiresAt"];
+      if (
+        typeof requestEmail === "string" &&
+        requestEmail === form.email.trim().toLowerCase() &&
+        isGuestVerificationToken(requestToken) &&
+        typeof expiresAt === "number" &&
+        expiresAt > Date.now()
+      ) {
+        setGuestVerificationToken(requestToken);
+        setLinkSent(true);
+      } else if (typeof expiresAt === "number" && expiresAt <= Date.now()) {
+        window.sessionStorage.removeItem(GUEST_VERIFICATION_REQUEST_KEY);
+        setGuestVerificationToken(null);
+        setLinkSent(false);
+      }
+    } catch {
+      window.sessionStorage.removeItem(GUEST_VERIFICATION_REQUEST_KEY);
+    }
+  }, [form.email]);
 
   // Tick cooldown timer every second
   useEffect(() => {
@@ -289,6 +326,7 @@ function CheckoutPage() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (isEmailVerified || !linkSent) return;
+    if (!guestVerificationToken) return;
     const cleanedEmail = form.email.trim().toLowerCase();
     if (!EMAIL_REGEX.test(cleanedEmail)) return;
 
@@ -299,7 +337,7 @@ function CheckoutPage() {
       pollingInFlightRef.current = true;
       try {
         const res = await checkGuestEmailVerificationFn({
-          data: { email: cleanedEmail },
+          data: { email: cleanedEmail, verificationToken: guestVerificationToken },
         });
         if (cancelled) return;
         if (res.verified) {
@@ -337,7 +375,7 @@ function CheckoutPage() {
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
       window.removeEventListener("focus", handleVisibilityOrFocus);
     };
-  }, [form.email, isEmailVerified, linkSent, unlockVerifiedEmail]);
+  }, [form.email, guestVerificationToken, isEmailVerified, linkSent, unlockVerifiedEmail]);
 
   const savedAddressesQuery = useQuery({
     queryKey: ["checkout-addresses", user?.id],
@@ -460,6 +498,17 @@ function CheckoutPage() {
   const grandTotal = Math.max(1, subtotal - discount + deliveryFee);
 
   function updateField<K extends keyof CheckoutFormState>(key: K, value: CheckoutFormState[K]) {
+    if (
+      key === "email" &&
+      typeof value === "string" &&
+      form.email.trim().toLowerCase() !== value.trim().toLowerCase()
+    ) {
+      setGuestEmailVerified(false);
+      setLinkSent(false);
+      setGuestVerificationToken(null);
+      window.sessionStorage.removeItem(GUEST_VERIFICATION_REQUEST_KEY);
+      window.localStorage.removeItem(VERIFIED_GUEST_EMAIL_KEY);
+    }
     setForm((prev) => ({ ...prev, [key]: value }));
     setErrors((prev) => {
       const next = { ...prev };
@@ -475,11 +524,15 @@ function CheckoutPage() {
     }
 
     setSendingLink(true);
+    const verificationToken = createGuestVerificationToken();
+    const redirectUrl = new URL("/confirm-email", window.location.origin);
+    redirectUrl.searchParams.set("email", cleanedEmail);
+    redirectUrl.searchParams.set("verificationToken", verificationToken);
     const { error } = await supabase.auth.signInWithOtp({
       email: cleanedEmail,
       options: {
         shouldCreateUser: true,
-        emailRedirectTo: `${window.location.origin}/confirm-email?email=${encodeURIComponent(cleanedEmail)}`,
+        emailRedirectTo: redirectUrl.toString(),
       },
     });
     setSendingLink(false);
@@ -492,7 +545,16 @@ function CheckoutPage() {
     const expiresAt = Date.now() + LINK_COOLDOWN_SECONDS * 1000;
     if (typeof window !== "undefined") {
       window.sessionStorage.setItem(OTP_COOLDOWN_KEY, String(expiresAt));
+      window.sessionStorage.setItem(
+        GUEST_VERIFICATION_REQUEST_KEY,
+        JSON.stringify({
+          email: cleanedEmail,
+          token: verificationToken,
+          expiresAt: Date.now() + 60 * 60 * 1000,
+        }),
+      );
     }
+    setGuestVerificationToken(verificationToken);
     setCooldownLeft(LINK_COOLDOWN_SECONDS);
     setLinkSent(true);
     toast.success("Confirmation link sent to your email. Please check your inbox.");
@@ -503,8 +565,10 @@ function CheckoutPage() {
     if (!ok) return;
     setGuestEmailVerified(false);
     setLinkSent(false);
+    setGuestVerificationToken(null);
     if (typeof window !== "undefined") {
       window.localStorage.removeItem(VERIFIED_GUEST_EMAIL_KEY);
+      window.sessionStorage.removeItem(GUEST_VERIFICATION_REQUEST_KEY);
     }
   }
 
@@ -616,6 +680,7 @@ function CheckoutPage() {
       const orderData = await createRazorpayOrderFn({
         data: {
           accessToken,
+          guestEmailVerificationToken: guestVerificationToken,
           items: lines.map((l) => ({ slug: l.product.slug, quantity: l.quantity })),
           couponCode: appliedCoupon?.code ?? null,
           customer: form,
@@ -660,6 +725,7 @@ function CheckoutPage() {
               }
               if (typeof window !== "undefined") {
                 window.sessionStorage.removeItem(COUPON_STORAGE_KEY);
+                window.sessionStorage.removeItem(GUEST_VERIFICATION_REQUEST_KEY);
                 window.localStorage.removeItem(VERIFIED_GUEST_EMAIL_KEY);
               }
               setConfirmedOrder({

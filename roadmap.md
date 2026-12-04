@@ -9,3 +9,5 @@
 - [x] Add targeted security tests and update only the selected finding statuses.
 - [x] Fix the selected guest order privacy finding with a private per-order tracking code.
 - [x] Resolve the current preview typecheck errors without changing unrelated behavior.
+- [x] Bind guest email confirmation and warranty access to verified ownership, and enforce authenticator MFA for subscriber reads.
+- [ ] Decide whether guest order tracking may require an email confirmation link before showing purchase details; waiting for account-owner approval.

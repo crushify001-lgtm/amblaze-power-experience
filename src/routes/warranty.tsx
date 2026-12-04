@@ -1,12 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Check, CheckCircle2, Copy, Download, ShieldCheck } from "lucide-react";
+import { Check, CheckCircle2, Copy, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { verifyWarrantyPublicFn, type WarrantyRecord } from "@/lib/warranty.functions";
-import { downloadWarrantyCertificatePdf } from "@/lib/warranty-pdf";
+import { verifyWarrantyPublicFn } from "@/lib/warranty.functions";
+import type { PublicWarrantyVerification } from "@/lib/security-guards";
 
 export const Route = createFileRoute("/warranty")({
   head: () => ({
@@ -33,7 +33,7 @@ function formatDate(iso: string): string {
 function WarrantyVerificationPage() {
   const [warrantyCode, setWarrantyCode] = useState("");
   const [searching, setSearching] = useState(false);
-  const [verifiedRecord, setVerifiedRecord] = useState<WarrantyRecord | null>(null);
+  const [verifiedRecord, setVerifiedRecord] = useState<PublicWarrantyVerification | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -173,10 +173,6 @@ function WarrantyVerificationPage() {
               <p className="font-semibold text-[#080D19]">{verifiedRecord.product_name}</p>
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">Order Reference</p>
-              <p className="font-mono font-semibold text-[#080D19]">{verifiedRecord.order_number}</p>
-            </div>
-            <div>
               <p className="text-xs text-muted-foreground">Delivery Date</p>
               <p className="font-semibold text-[#080D19]">
                 {formatDate(verifiedRecord.delivered_at)}
@@ -191,13 +187,6 @@ function WarrantyVerificationPage() {
           </div>
 
           <div className="mt-6 flex flex-wrap gap-3">
-            <Button
-              type="button"
-              onClick={() => downloadWarrantyCertificatePdf(verifiedRecord)}
-              className="h-11 rounded-full bg-[#080D19] px-6 text-[#F7F8FA]"
-            >
-              <Download className="h-4 w-4" /> Download PDF Certificate
-            </Button>
             <Button asChild variant="outline" className="h-11 rounded-full px-6">
               <Link to="/account/orders">Go to Your Orders</Link>
             </Button>

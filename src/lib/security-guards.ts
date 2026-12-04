@@ -9,6 +9,41 @@ const RAZORPAY_ORDER_ID_REGEX = /^order_[A-Za-z0-9]{1,64}$/;
 const RAZORPAY_PAYMENT_ID_REGEX = /^pay_[A-Za-z0-9]{1,64}$/;
 const GUEST_VERIFICATION_TOKEN_REGEX = /^[0-9a-f]{64}$/i;
 
+export interface PublicWarrantyVerification {
+  warranty_number: string;
+  product_name: string;
+  delivered_at: string;
+  expires_at: string;
+  status: "active" | "claimed" | "void";
+}
+
+export interface GuestEmailVerificationEvidence {
+  email: string;
+  status: "verified" | "denied";
+  expires_at: string;
+  verification_token_hash: string | null;
+}
+
+export function isGuestVerificationToken(value: unknown): value is string {
+  return typeof value === "string" && GUEST_VERIFICATION_TOKEN_REGEX.test(value);
+}
+
+export function canConfirmGuestEmail(
+  authenticatedEmail: unknown,
+  requestedEmail: unknown,
+  emailConfirmedAt: unknown,
+): boolean {
+  if (
+    typeof authenticatedEmail !== "string" ||
+    typeof requestedEmail !== "string" ||
+    typeof emailConfirmedAt !== "string" ||
+    !emailConfirmedAt
+  ) {
+    return false;
+  }
+  return authenticatedEmail.trim().toLowerCase() === requestedEmail.trim().toLowerCase();
+}
+
 export function isRazorpayOrderId(value: unknown): value is string {
   return typeof value === "string" && RAZORPAY_ORDER_ID_REGEX.test(value);
 }
@@ -32,8 +67,7 @@ export async function matchesGuestVerificationToken(
   expectedHash: unknown,
 ): Promise<boolean> {
   if (
-    typeof token !== "string" ||
-    !GUEST_VERIFICATION_TOKEN_REGEX.test(token) ||
+    !isGuestVerificationToken(token) ||
     typeof expectedHash !== "string" ||
     !GUEST_VERIFICATION_TOKEN_REGEX.test(expectedHash)
   ) {
@@ -41,6 +75,25 @@ export async function matchesGuestVerificationToken(
   }
 
   return constantTimeTextEqual(await hashGuestVerificationToken(token), expectedHash.toLowerCase());
+}
+
+export async function matchesGuestEmailVerificationRequest(
+  email: unknown,
+  token: unknown,
+  evidence: GuestEmailVerificationEvidence | null,
+  now = Date.now(),
+): Promise<boolean> {
+  if (
+    typeof email !== "string" ||
+    !evidence ||
+    evidence.email.trim().toLowerCase() !== email.trim().toLowerCase()
+  ) {
+    return false;
+  }
+
+  const expiresAt = new Date(evidence.expires_at).getTime();
+  if (!Number.isFinite(expiresAt) || expiresAt <= now) return false;
+  return matchesGuestVerificationToken(token, evidence.verification_token_hash);
 }
 
 export function sanitizeTrackingInput(input: unknown): { orderNumber: string; email: string } | null {
@@ -71,6 +124,30 @@ export function canVerifyOrder(
   guestTokenMatches: boolean,
 ): boolean {
   return orderOwnerId ? callerUserId === orderOwnerId : guestTokenMatches;
+}
+
+export function canRegisterWarrantyForOrder(
+  orderOwnerId: string | null,
+  callerUserId: string,
+  orderEmail: string | null,
+  callerEmail: string | null,
+  callerEmailConfirmedAt: string | null | undefined,
+): boolean {
+  if (orderOwnerId) return orderOwnerId === callerUserId;
+  if (!callerEmailConfirmedAt || !orderEmail || !callerEmail) return false;
+  return orderEmail.trim().toLowerCase() === callerEmail.trim().toLowerCase();
+}
+
+export function projectPublicWarrantyVerification(
+  record: PublicWarrantyVerification,
+): PublicWarrantyVerification {
+  return {
+    warranty_number: record.warranty_number,
+    product_name: record.product_name,
+    delivered_at: record.delivered_at,
+    expires_at: record.expires_at,
+    status: record.status,
+  };
 }
 
 export function constantTimeTextEqual(left: string, right: string): boolean {

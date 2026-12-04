@@ -1,12 +1,15 @@
 import { createServerFn } from "@tanstack/react-start";
 import {
   canVerifyOrder,
+  canConfirmGuestEmail,
   createGuestVerificationToken,
   findRazorpayPaymentForOrder,
   hashGuestVerificationToken,
+  isGuestVerificationToken,
   isRazorpayOrderId,
   isRazorpayPaymentId,
   matchesGuestVerificationToken,
+  matchesGuestEmailVerificationRequest,
   sanitizeTrackingInput,
 } from "@/lib/security-guards";
 
@@ -17,6 +20,7 @@ export interface RazorpayCartItemInput {
 
 export interface CreateRazorpayOrderInput {
   accessToken?: string | null;
+  guestEmailVerificationToken: string | null;
   items: RazorpayCartItemInput[];
   couponCode: string | null;
   customer: {
@@ -78,11 +82,13 @@ export interface LookupTrackingResult {
 export interface RecordGuestEmailDecisionInput {
   email: string;
   decision: "confirmed" | "denied";
-  accessToken?: string | null;
+  accessToken: string;
+  verificationToken: string;
 }
 
 export interface CheckGuestEmailVerificationInput {
   email: string;
+  verificationToken: string;
 }
 
 export interface CheckGuestEmailVerificationResult {
@@ -95,6 +101,7 @@ interface GuestEmailVerificationRow {
   status: "verified" | "denied";
   verified_at: string;
   expires_at: string;
+  verification_token_hash: string | null;
 }
 
 interface GuestVerificationTableClient {
@@ -191,18 +198,29 @@ async function sendOwnerOrderAlert(payload: {
 export const recordGuestEmailDecisionFn = createServerFn({ method: "POST" })
   .inputValidator((data: RecordGuestEmailDecisionInput) => data)
   .handler(async ({ data }): Promise<{ ok: boolean }> => {
+    if (!isGuestVerificationToken(data.verificationToken)) {
+      throw new Error("This email confirmation link is invalid or expired.");
+    }
+    if (data.decision !== "confirmed" && data.decision !== "denied") {
+      throw new Error("Invalid email confirmation decision.");
+    }
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    let targetEmail = data.email.trim().toLowerCase();
-    if (data.accessToken && data.accessToken.trim()) {
-      const { data: userData } = await supabaseAdmin.auth.getUser(data.accessToken.trim());
-      if (userData.user?.email) {
-        targetEmail = userData.user.email.trim().toLowerCase();
-      }
-    }
-
-    if (!EMAIL_REGEX.test(targetEmail)) {
-      throw new Error("Invalid email address.");
+    const { data: userData, error: userError } = await supabaseAdmin.auth.getUser(
+      data.accessToken.trim(),
+    );
+    const targetEmail = data.email.trim().toLowerCase();
+    if (
+      userError ||
+      !userData.user ||
+      !EMAIL_REGEX.test(targetEmail) ||
+      !canConfirmGuestEmail(
+        userData.user.email,
+        targetEmail,
+        userData.user.email_confirmed_at,
+      )
+    ) {
+      throw new Error("Confirm this email using its own confirmation link.");
     }
 
     const now = new Date();
@@ -215,6 +233,7 @@ export const recordGuestEmailDecisionFn = createServerFn({ method: "POST" })
         status: data.decision === "confirmed" ? "verified" : "denied",
         verified_at: now.toISOString(),
         expires_at: expiresAt.toISOString(),
+        verification_token_hash: await hashGuestVerificationToken(data.verificationToken),
       },
       { onConflict: "email" },
     );
@@ -231,15 +250,15 @@ export const checkGuestEmailVerificationFn = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<CheckGuestEmailVerificationResult> => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    const cleanedEmail = data.email.trim().toLowerCase();
-    if (!EMAIL_REGEX.test(cleanedEmail)) {
+    const cleanedEmail = typeof data.email === "string" ? data.email.trim().toLowerCase() : "";
+    if (!EMAIL_REGEX.test(cleanedEmail) || !isGuestVerificationToken(data.verificationToken)) {
       return { verified: false, denied: false };
     }
 
     const db = supabaseAdmin as unknown as GuestVerificationTableClient;
     const { data: row, error } = await db
       .from("guest_email_verifications")
-      .select("email, status, verified_at, expires_at")
+      .select("email, status, verified_at, expires_at, verification_token_hash")
       .eq("email", cleanedEmail)
       .maybeSingle();
 
@@ -247,8 +266,12 @@ export const checkGuestEmailVerificationFn = createServerFn({ method: "POST" })
       return { verified: false, denied: false };
     }
 
-    const isExpired = new Date(row.expires_at).getTime() <= Date.now();
-    if (isExpired) {
+    const requestMatches = await matchesGuestEmailVerificationRequest(
+      cleanedEmail,
+      data.verificationToken,
+      row,
+    );
+    if (!requestMatches) {
       return { verified: false, denied: false };
     }
 
@@ -282,6 +305,31 @@ export const createRazorpayOrderFn = createServerFn({ method: "POST" })
     const customerEmail = (data.customer.email.trim() || verifiedUserEmail).toLowerCase();
     if (!EMAIL_REGEX.test(customerEmail)) {
       throw new Error("A verified email address is required to place an order.");
+    }
+
+    if (!verifiedUserId) {
+      const verificationToken = data.guestEmailVerificationToken;
+      if (!isGuestVerificationToken(verificationToken)) {
+        throw new Error("Please verify your email before placing a guest order.");
+      }
+
+      const verificationDb = supabaseAdmin as unknown as GuestVerificationTableClient;
+      const { data: verification, error: verificationError } = await verificationDb
+        .from("guest_email_verifications")
+        .select("email, status, verified_at, expires_at, verification_token_hash")
+        .eq("email", customerEmail)
+        .maybeSingle();
+      const verificationIsValid =
+        !verificationError &&
+        verification?.status === "verified" &&
+        (await matchesGuestEmailVerificationRequest(
+          customerEmail,
+          verificationToken,
+          verification,
+        ));
+      if (!verificationIsValid) {
+        throw new Error("Please verify this email address again before placing your order.");
+      }
     }
 
     const { keyId, headers } = getGatewayHeaders();
