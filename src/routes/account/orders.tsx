@@ -123,8 +123,7 @@ function AccountOrdersPage() {
       const token = sessionData.session?.access_token;
       if (!token) return [];
       const res = await listUserWarrantiesFn({ data: { accessToken: token } });
-      if (!res.ok) return [];
-      return res.warranties;
+      return Array.isArray(res) ? res : [];
     },
   });
 
