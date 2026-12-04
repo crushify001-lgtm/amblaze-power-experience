@@ -362,8 +362,12 @@ function SiteHeader() {
                 <i />
               </span>
             </Button>
-            <Link to="/" className="brand-wordmark" aria-label="Amblaze home">
-              AMBLAZE<span>®</span>
+            <Link to="/" className="brand-wordmark inline-flex items-center" aria-label="Amblaze home">
+              <img
+                src="/amblaze-logo.png"
+                alt="AMBLAZE"
+                className="h-7 w-auto object-contain sm:h-8"
+              />
             </Link>
           </div>
 
@@ -440,7 +444,11 @@ function SiteHeader() {
         <SheetContent side="left" className="mobile-nav-sheet">
           <SheetHeader>
             <SheetTitle className="brand-wordmark">
-              AMBLAZE<span>®</span>
+              <img
+                src="/amblaze-logo.png"
+                alt="AMBLAZE"
+                className="h-7 w-auto object-contain"
+              />
             </SheetTitle>
             <SheetDescription>Power your everyday.</SheetDescription>
           </SheetHeader>
@@ -525,8 +533,12 @@ function SiteFooter() {
     <footer className="site-footer">
       <div className="footer-main">
         <div className="footer-brand">
-          <Link to="/" className="brand-wordmark">
-            AMBLAZE<span>®</span>
+          <Link to="/" className="brand-wordmark inline-flex items-center" aria-label="Amblaze home">
+            <img
+              src="/amblaze-logo.png"
+              alt="AMBLAZE"
+              className="h-8 w-auto object-contain"
+            />
           </Link>
           <p>
             Stay charged.
