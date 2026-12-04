@@ -2584,3 +2584,10 @@ canvas {
   height: 100%;
   object-fit: contain;
 }
+
+/* Hide "A closer look / Chargers" section on mobile only */
+@media (max-width: 767px) {
+  .charger-story-section {
+    display: none !important;
+  }
+}
