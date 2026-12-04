@@ -2309,11 +2309,14 @@ canvas {
     flex-direction: column;
     align-items: stretch;
     gap: 0.75rem;
+    margin-top: 1rem;
   }
 
   .shop-search,
   .shop-sort {
     width: 100%;
+    flex: none;
+    max-width: none;
   }
 
   .shop-sort {
