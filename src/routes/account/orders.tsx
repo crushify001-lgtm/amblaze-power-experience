@@ -32,6 +32,7 @@ import { formatPrice, productImage, productsQueryOptions } from "@/lib/catalog";
 import { listUserWarrantiesFn, type WarrantyRecord } from "@/lib/warranty.functions";
 import { useAuth, useCart } from "@/components/storefront/app-context";
 import { OrderItemWarrantyButton } from "@/components/storefront/warranty-modal";
+import { DownloadInvoiceButton } from "@/components/storefront/download-invoice-button";
 
 export const Route = createFileRoute("/account/orders")({
   head: () => ({
@@ -40,7 +41,7 @@ export const Route = createFileRoute("/account/orders")({
       {
         name: "description",
         content:
-          "Track your AMBLAZE orders, activate your +3M free extended warranty, buy again, and submit verified reviews after delivery.",
+          "Track your AMBLAZE orders, download tax invoices, activate your +3M free extended warranty, buy again, and submit verified reviews after delivery.",
       },
     ],
   }),
@@ -195,7 +196,6 @@ function AccountOrdersPage() {
     }
     setSubmitting(true);
 
-    // Submitted with is_published: false — hidden until approved by Admin
     const insertPayload = {
       product_id: reviewTarget.productId,
       user_id: user.id,
@@ -256,7 +256,7 @@ function AccountOrdersPage() {
           <Package className="mx-auto mb-3 h-10 w-10 text-[#245FFF]" />
           <h1 className="text-2xl font-bold text-[#080D19]">Sign in to view Your Orders</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            Track deliveries, activate your +3M free extended warranty, buy items again, and write verified product reviews.
+            Track deliveries, download tax invoices, activate your +3M free extended warranty, buy items again, and write verified product reviews.
           </p>
           <div className="mt-6 flex justify-center gap-3">
             <Button asChild className="rounded-full bg-[#080D19] px-6 text-white">
@@ -294,7 +294,6 @@ function AccountOrdersPage() {
 
   return (
     <main className="mx-auto w-full max-w-[1080px] px-4 py-8 sm:px-6 md:py-12">
-      {/* Breadcrumb */}
       <nav aria-label="Breadcrumb" className="mb-3 flex items-center gap-1.5 text-xs text-muted-foreground">
         <Link to="/account" className="hover:text-[#245FFF] hover:underline">
           Your Account
@@ -303,7 +302,6 @@ function AccountOrdersPage() {
         <span className="font-semibold text-[#FF6538]">Your Orders</span>
       </nav>
 
-      {/* Top Header + Search Bar (Amazon-inspired) */}
       <div className="flex flex-col gap-4 pb-5 sm:flex-row sm:items-center sm:justify-between">
         <h1 className="text-3xl font-bold tracking-tight text-[#080D19]">Your Orders</h1>
         <div className="relative w-full sm:max-w-sm">
@@ -317,7 +315,6 @@ function AccountOrdersPage() {
         </div>
       </div>
 
-      {/* Filter Tabs */}
       <div
         role="tablist"
         aria-label="Filter orders by status"
@@ -382,7 +379,6 @@ function AccountOrdersPage() {
                 key={order.id}
                 className="overflow-hidden rounded-2xl border border-border bg-white shadow-xs"
               >
-                {/* Amazon-style Order Header Strip */}
                 <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border bg-[#F4F6FA] px-5 py-3.5 text-xs">
                   <div className="flex flex-wrap items-center gap-x-7 gap-y-2">
                     <div>
@@ -435,10 +431,18 @@ function AccountOrdersPage() {
                     >
                       {order.payment_status.toUpperCase()}
                     </Badge>
+                    {order.payment_status === "paid" && order.status !== "cancelled" && (
+                      <DownloadInvoiceButton
+                        orderNumber={order.order_number}
+                        email={order.email}
+                        label="Download Invoice"
+                        size="sm"
+                        className="h-8 px-3 text-[11px]"
+                      />
+                    )}
                   </div>
                 </div>
 
-                {/* Delivery Status & Visual Progress Bar */}
                 <div className="border-b border-border/70 px-5 py-4">
                   {isCancelled ? (
                     <div className="flex items-center gap-2 text-sm font-semibold text-red-600">
@@ -499,7 +503,6 @@ function AccountOrdersPage() {
                   )}
                 </div>
 
-                {/* Order Items List */}
                 <div className="divide-y divide-border px-5">
                   {order.order_items.map((item) => {
                     const catalogMatch = catalogProducts.find((p) => p.slug === item.product_slug);
@@ -554,7 +557,6 @@ function AccountOrdersPage() {
                                 <RotateCcw className="h-3.5 w-3.5" /> Buy it again
                               </Button>
 
-                              {/* 4-Stage Dynamic Extended Warranty Button + Modal */}
                               <OrderItemWarrantyButton
                                 orderId={order.id}
                                 orderNumber={order.order_number}
@@ -582,7 +584,6 @@ function AccountOrdersPage() {
                           </div>
                         </div>
 
-                        {/* Right-side Amazon-style Review Column */}
                         <div className="flex shrink-0 flex-col items-start gap-2 sm:items-end">
                           {isDelivered && item.product_id ? (
                             existingReview ? (
@@ -625,7 +626,6 @@ function AccountOrdersPage() {
         </div>
       )}
 
-      {/* Verified Buyer Review Modal */}
       <Dialog open={Boolean(reviewTarget)} onOpenChange={(open) => !open && setReviewTarget(null)}>
         <DialogContent className="max-w-md">
           <DialogHeader>
