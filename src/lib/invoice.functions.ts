@@ -37,7 +37,6 @@ export const generateOrderInvoiceFn = createServerFn({ method: "POST" })
       return { ok: false, error: "Order number is required." };
     }
 
-    // Fetch authoritative order, line items, and captured payment reference
     const { data: orderRow, error: orderError } = await supabaseAdmin
       .from("orders")
       .select("*, order_items(*), payments(id, gateway, gateway_reference, status, created_at)")
@@ -48,7 +47,6 @@ export const generateOrderInvoiceFn = createServerFn({ method: "POST" })
       return { ok: false, error: "Order not found." };
     }
 
-    // Verify ownership: authenticated owner/admin OR matching checkout email
     let authorized = false;
 
     if (data.accessToken) {
@@ -128,7 +126,7 @@ export const generateOrderInvoiceFn = createServerFn({ method: "POST" })
 
     const paymentList = Array.isArray(orderRow.payments) ? orderRow.payments : [];
     const primaryPayment =
-      paymentList.find((p) => p.status === "paid" || p.status === "captured") ?? paymentList[0];
+      paymentList.find((p) => p.status === "paid") ?? paymentList[0];
 
     const rawRecord = orderRow as unknown as Record<string, unknown>;
     const deliveredAt =
