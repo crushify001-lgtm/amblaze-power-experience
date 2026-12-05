@@ -1,14 +1,13 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Check,
   CheckCircle2,
   Clock,
   Copy,
   Download,
+  Loader2,
   Lock,
-  Mail,
   MessageCircle,
-  Shield,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
@@ -22,39 +21,78 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { supabase } from "@/integrations/supabase/client";
-import {
-  registerItemWarrantyFn,
-  type WarrantyRecord,
-} from "@/lib/warranty.functions";
+import { registerItemWarrantyFn, type WarrantyRecord } from "@/lib/warranty.functions";
 import { downloadWarrantyCertificatePdf } from "@/lib/warranty-pdf";
+import { useAuth } from "./app-context";
 
-const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_WHATSAPP_NUMBER = "917388493786";
+const RETURN_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString("en-IN", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
-}
-
-function addSixMonthsFormatted(iso: string): string {
-  const d = new Date(iso);
-  d.setMonth(d.getMonth() + 6);
-  return formatDate(d.toISOString());
-}
-
-export interface OrderItemWarrantyProps {
+export interface OrderItemWarrantyButtonProps {
   orderId: string;
   orderNumber: string;
   orderStatus: string;
   paymentStatus: string;
-  deliveredAt: string | null;
+  deliveredAt: string | null | undefined;
   placedAt: string;
   orderItemId: string;
   productName: string;
-  existingWarranty: WarrantyRecord | null;
+  existingWarranty: WarrantyRecord | null | undefined;
   onWarrantyRegistered: (warranty: WarrantyRecord) => void;
+}
+
+function formatDate(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+function readWarrantyField(warranty: WarrantyRecord, key: string): string | null {
+  const rec = warranty as unknown as Record<string, unknown>;
+  const val = rec[key];
+  return typeof val === "string" && val.length > 0 ? val : null;
+}
+
+function getExpiryIso(warranty: WarrantyRecord): string {
+  const direct =
+    readWarrantyField(warranty, "extended_expires_at") ??
+    readWarrantyField(warranty, "expires_at");
+  if (direct) return direct;
+  const delivered = readWarrantyField(warranty, "delivered_at") ?? new Date().toISOString();
+  const d = new Date(delivered);
+  if (!Number.isNaN(d.getTime())) {
+    d.setMonth(d.getMonth() + 6);
+    return d.toISOString();
+  }
+  return new Date().toISOString();
+}
+
+function extractRegisteredWarranty(res: unknown): {
+  warranty: WarrantyRecord | null;
+  error: string | null;
+} {
+  if (!res || typeof res !== "object") {
+    return { warranty: null, error: "Could not activate warranty. Please try again." };
+  }
+  const obj = res as Record<string, unknown>;
+  if (obj["ok"] === false) {
+    return {
+      warranty: null,
+      error: typeof obj["error"] === "string" ? obj["error"] : "Warranty activation failed.",
+    };
+  }
+  if (obj["warranty"] && typeof obj["warranty"] === "object") {
+    return { warranty: obj["warranty"] as WarrantyRecord, error: null };
+  }
+  if (typeof obj["warranty_number"] === "string") {
+    return { warranty: res as WarrantyRecord, error: null };
+  }
+  return { warranty: null, error: "Unexpected response from warranty server." };
 }
 
 export function OrderItemWarrantyButton({
@@ -68,192 +106,219 @@ export function OrderItemWarrantyButton({
   productName,
   existingWarranty,
   onWarrantyRegistered,
-}: OrderItemWarrantyProps) {
+}: OrderItemWarrantyButtonProps) {
+  const { user } = useAuth();
   const [modalOpen, setModalOpen] = useState(false);
   const [returnNoticeOpen, setReturnNoticeOpen] = useState(false);
   const [activating, setActivating] = useState(false);
   const [justActivated, setJustActivated] = useState(false);
-  const [activeWarranty, setActiveWarranty] = useState<WarrantyRecord | null>(existingWarranty);
+  const [localWarranty, setLocalWarranty] = useState<WarrantyRecord | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const warranty = existingWarranty ?? activeWarranty;
+  const activeWarranty = existingWarranty ?? localWarranty;
 
-  // Hide completely for cancelled or unpaid orders
+  const deliveryAnchorIso = deliveredAt ?? null;
+  const unlockInfo = useMemo(() => {
+    if (orderStatus !== "delivered") {
+      return { stage: 1 as const, unlockDateLabel: "" };
+    }
+    const anchorMs = deliveryAnchorIso
+      ? new Date(deliveryAnchorIso).getTime()
+      : new Date(placedAt).getTime();
+    const unlockMs = anchorMs + RETURN_WINDOW_MS;
+    const unlockDateLabel = formatDate(new Date(unlockMs).toISOString());
+    if (Date.now() < unlockMs) {
+      return { stage: 2 as const, unlockDateLabel };
+    }
+    return { stage: 3 as const, unlockDateLabel };
+  }, [orderStatus, deliveryAnchorIso, placedAt]);
+
+  // Hide warranty controls for cancelled or unpaid orders
   if (orderStatus === "cancelled" || paymentStatus !== "paid") {
     return null;
   }
-
-  const isDelivered = orderStatus === "delivered";
-  const deliveryAnchor = deliveredAt ?? placedAt;
-  const unlockTimestamp = new Date(deliveryAnchor).getTime() + SEVEN_DAYS_MS;
-  const isReturnWindowActive = isDelivered && Date.now() < unlockTimestamp;
-  const unlockDateLabel = formatDate(new Date(unlockTimestamp).toISOString());
 
   async function handleActivateWarranty() {
     setActivating(true);
     try {
       const { data: sessionData } = await supabase.auth.getSession();
-      const accessToken = sessionData.session?.access_token;
-      if (!accessToken) {
+      const token = sessionData.session?.access_token;
+      if (!token) {
         toast.error("Please sign in again to activate your extended warranty.");
         return;
       }
 
-      const created = await registerItemWarrantyFn({
-        data: { accessToken, orderId, orderItemId },
+      const res = await registerItemWarrantyFn({
+        data: {
+          accessToken: token,
+          orderId,
+          orderItemId,
+        },
       });
 
-      setActiveWarranty(created);
+      const { warranty, error } = extractRegisteredWarranty(res);
+      if (error || !warranty) {
+        toast.error(error ?? "Could not activate extended warranty.");
+        return;
+      }
+
+      setLocalWarranty(warranty);
       setJustActivated(true);
-      onWarrantyRegistered(created);
-      toast.success(`Extended Warranty ${created.warranty_number} activated!`);
+      onWarrantyRegistered(warranty);
+      toast.success(`Extended Warranty ${warranty.warranty_number} activated!`);
     } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : "Could not activate extended warranty right now.",
-      );
+      const msg = err instanceof Error ? err.message : "Could not activate extended warranty.";
+      toast.error(msg);
     } finally {
       setActivating(false);
     }
   }
 
-  function handleCopyCode(code: string) {
-    void navigator.clipboard?.writeText(code);
-    setCopied(true);
-    toast.success("Warranty number copied!");
-    window.setTimeout(() => setCopied(false), 2500);
+  async function handleCopy(warrantyNumber: string) {
+    try {
+      await navigator.clipboard.writeText(warrantyNumber);
+      setCopied(true);
+      toast.success("Warranty ID copied!");
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      toast.error("Could not copy Warranty ID.");
+    }
   }
 
-  const rawWhatsapp =
-    (import.meta.env["VITE_WHATSAPP_NUMBER"] as string | undefined)?.replace(/\D/g, "") ?? "";
+  const waNumber =
+    (import.meta.env["VITE_WHATSAPP_NUMBER"] as string | undefined)?.replace(/\D/g, "") ||
+    DEFAULT_WHATSAPP_NUMBER;
 
-  const claimMessage = warranty
-    ? encodeURIComponent(
-        `Hi AMBLAZE Support, I need warranty assistance for ${warranty.product_name} (Warranty No: ${warranty.warranty_number}, Order: ${warranty.order_number}).`,
-      )
-    : "";
+  const customerEmail =
+    user?.email ??
+    (activeWarranty ? readWarrantyField(activeWarranty, "customer_email") : null);
+  const emailNote = customerEmail ? ` My account email is ${customerEmail}.` : "";
 
-  const whatsappClaimUrl = rawWhatsapp
-    ? `https://wa.me/${rawWhatsapp}?text=${claimMessage}`
-    : `https://wa.me/?text=${claimMessage}`;
+  const whatsappHref = activeWarranty
+    ? `https://wa.me/${waNumber}?text=${encodeURIComponent(
+        `Hi AMBLAZE Team, I would like to claim warranty service for my ${productName}. My Warranty ID is ${activeWarranty.warranty_number}.${emailNote}`,
+      )}`
+    : "#";
 
-  const emailClaimUrl = warranty
-    ? `mailto:support@amblaze.store?subject=${encodeURIComponent(
-        `Warranty Claim — ${warranty.warranty_number}`,
-      )}&body=${claimMessage}`
-    : "mailto:support@amblaze.store";
-
-  // STAGE 4: Registered & Active (Permanent State)
-  if (warranty) {
-    const shortTag = warranty.warranty_number.replace(/^AMB-WRT-\d{4}-/, "AMB-WRT-");
+  // Stage 4: Registered & Active (Permanent State)
+  if (activeWarranty) {
     return (
       <>
-        <button
+        <Button
           type="button"
+          size="sm"
           onClick={() => {
             setJustActivated(false);
             setModalOpen(true);
           }}
-          className="inline-flex h-9 items-center gap-1.5 rounded-full border border-emerald-500/30 bg-[#080D19] px-3.5 text-xs font-semibold text-emerald-300 transition hover:bg-[#101A2D]"
+          className="h-8 rounded-full border border-emerald-600/30 bg-emerald-50 px-3.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
         >
-          <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-          <span>Active: {shortTag} (View Certificate)</span>
-        </button>
+          <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+          <span>Active: {activeWarranty.warranty_number} (View Certificate)</span>
+        </Button>
 
         <Dialog open={modalOpen} onOpenChange={setModalOpen}>
-          <DialogContent className="max-w-lg rounded-2xl p-6">
-            <DialogHeader>
-              <div className="mb-1 flex items-center gap-2">
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
-                  <CheckCircle2 className="h-3.5 w-3.5" /> ACTIVE WARRANTY
-                </span>
-                {justActivated && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[#245FFF]/10 px-2.5 py-0.5 text-[11px] font-bold text-[#245FFF]">
-                    <Sparkles className="h-3 w-3" /> +3M Free Activated!
-                  </span>
-                )}
+          <DialogContent className="max-w-md overflow-hidden p-0">
+            <div className="bg-[#080D19] px-6 py-5 text-white">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>ACTIVE WARRANTY</span>
               </div>
-              <DialogTitle className="text-xl font-bold text-[#080D19]">
-                Extended Warranty Certificate
-              </DialogTitle>
-              <DialogDescription>
-                3 Months Base Standard + 3 Months Free Website Exclusive Extension (6 Months Total).
-              </DialogDescription>
-            </DialogHeader>
+              <DialogHeader className="mt-3 text-left">
+                <DialogTitle className="font-display text-xl text-white">
+                  {justActivated ? "Extended Warranty Activated!" : "AMBLAZE Warranty Certificate"}
+                </DialogTitle>
+                <DialogDescription className="text-xs text-slate-300">
+                  {justActivated
+                    ? "Your +3 Months Free Website Exclusive Extension is now locked in."
+                    : "Official 6-Month Replacement Coverage (3M Base + 3M Extended)."}
+                </DialogDescription>
+              </DialogHeader>
+            </div>
 
-            <div className="mt-2 space-y-4">
-              <div className="rounded-2xl border border-[#245FFF]/25 bg-[#080D19] p-4 text-[#F7F8FA]">
-                <p className="text-[10px] font-semibold uppercase tracking-widest text-slate-300">
-                  Unique Warranty Number
-                </p>
-                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-mono text-lg font-bold tracking-wider text-[#F7F8FA]">
-                    {warranty.warranty_number}
-                  </span>
+            <div className="space-y-4 p-6">
+              {justActivated && (
+                <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800">
+                  <Sparkles className="h-4 w-4 shrink-0 text-emerald-600" />
+                  <span>Certificate issued &amp; synced to your AMBLAZE account.</span>
+                </div>
+              )}
+
+              <div className="rounded-2xl border border-slate-200 bg-[#F7F8FA] p-4 text-xs">
+                <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                  <div>
+                    <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      Warranty ID
+                    </span>
+                    <strong className="font-mono text-sm font-bold text-[#080D19]">
+                      {activeWarranty.warranty_number}
+                    </strong>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => handleCopyCode(warranty.warranty_number)}
-                    className="inline-flex h-8 items-center gap-1 rounded-full bg-[#101A2D] px-3 text-xs font-semibold text-[#F7F8FA] ring-1 ring-slate-600/50 hover:bg-[#245FFF]"
+                    onClick={() => void handleCopy(activeWarranty.warranty_number)}
+                    className="inline-flex h-8 items-center gap-1 rounded-full border border-slate-300 bg-white px-3 text-[11px] font-semibold text-[#080D19] hover:bg-slate-50"
                   >
                     {copied ? (
-                      <>
-                        <Check className="h-3.5 w-3.5 text-emerald-400" /> Copied
-                      </>
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
                     ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5" /> Copy
-                      </>
+                      <Copy className="h-3.5 w-3.5" />
                     )}
+                    <span>{copied ? "Copied" : "Copy"}</span>
                   </button>
                 </div>
+
+                <div className="mt-3 space-y-2">
+                  <div>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      Product
+                    </span>
+                    <p className="font-semibold text-[#080D19]">{productName}</p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        Order ID
+                      </span>
+                      <p className="font-mono font-semibold text-[#080D19]">{orderNumber}</p>
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        Valid Until
+                      </span>
+                      <p className="font-bold text-emerald-700">
+                        {formatDate(getExpiryIso(activeWarranty))}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="pt-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      Coverage Status
+                    </span>
+                    <p className="font-semibold text-[#245FFF]">
+                      3M Base + 3M Extended (Full Replacement Guarantee)
+                    </p>
+                  </div>
+                </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 rounded-2xl border border-border bg-[#f5f7fc] p-4 text-xs sm:grid-cols-2">
-                <div>
-                  <p className="text-muted-foreground">Product Covered</p>
-                  <p className="mt-0.5 font-semibold text-[#080D19]">{warranty.product_name}</p>
-                </div>
-                <div>
-                  <p className="text-muted-foreground">Order ID</p>
-                  <p className="mt-0.5 font-mono font-semibold text-[#080D19]">
-                    {warranty.order_number}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-muted-foreground">Valid Until</p>
-                  <p className="mt-0.5 font-bold text-emerald-700">
-                    {formatDate(warranty.expires_at)}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-muted-foreground">Coverage Plan</p>
-                  <p className="mt-0.5 font-semibold text-[#080D19]">
-                    3M Base + 3M Extended (Full Replacement)
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-col gap-2.5 sm:flex-row">
+              <div className="flex flex-col gap-2.5">
                 <Button
                   type="button"
-                  onClick={() => downloadWarrantyCertificatePdf(warranty)}
-                  className="h-11 flex-1 rounded-full bg-[#080D19] text-xs font-semibold text-[#F7F8FA] hover:bg-[#101A2D]"
+                  onClick={() => downloadWarrantyCertificatePdf(activeWarranty)}
+                  className="h-11 w-full rounded-full bg-[#080D19] text-xs font-bold text-white hover:bg-[#101A2D]"
                 >
                   <Download className="h-4 w-4" /> Download PDF Certificate
                 </Button>
-                <a
-                  href={whatsappClaimUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex h-11 items-center justify-center gap-1.5 rounded-full border border-emerald-600/30 bg-emerald-50 px-4 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                <Button
+                  asChild
+                  variant="outline"
+                  className="h-11 w-full rounded-full border-[#25D366] text-xs font-bold text-emerald-800 hover:bg-emerald-50"
                 >
-                  <MessageCircle className="h-4 w-4" /> Claim via WhatsApp
-                </a>
-                <a
-                  href={emailClaimUrl}
-                  className="inline-flex h-11 items-center justify-center gap-1.5 rounded-full border border-border px-4 text-xs font-semibold text-[#080D19] hover:bg-slate-50"
-                >
-                  <Mail className="h-4 w-4" /> Email Support
-                </a>
+                  <a href={whatsappHref} target="_blank" rel="noopener noreferrer">
+                    <MessageCircle className="h-4 w-4 text-[#25D366]" /> Claim Warranty on WhatsApp
+                  </a>
+                </Button>
               </div>
             </div>
           </DialogContent>
@@ -262,120 +327,119 @@ export function OrderItemWarrantyButton({
     );
   }
 
-  // STAGE 1: Before Delivery
-  if (!isDelivered) {
+  // Stage 1: Before Delivery
+  if (unlockInfo.stage === 1) {
     return (
-      <button
+      <Button
         type="button"
+        size="sm"
         disabled
         title="Your order is in transit. Warranty registration unlocks 7 days after delivery."
-        className="inline-flex h-9 cursor-not-allowed items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-3.5 text-xs font-medium text-slate-400"
+        className="h-8 cursor-not-allowed rounded-full border border-slate-200 bg-slate-100 px-3.5 text-xs font-semibold text-slate-500"
       >
         <Lock className="h-3.5 w-3.5" />
         <span>Warranty (Delivered items only)</span>
-      </button>
+      </Button>
     );
   }
 
-  // STAGE 2: Delivered, 7-Day Return Window Active (Days 1–7)
-  if (isReturnWindowActive) {
+  // Stage 2: Delivered, 7-Day Return Window Active
+  if (unlockInfo.stage === 2) {
     return (
       <>
-        <button
+        <Button
           type="button"
+          size="sm"
+          variant="outline"
           onClick={() => setReturnNoticeOpen(true)}
-          className="inline-flex h-9 items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-3.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-200/80"
+          className="h-8 rounded-full border-slate-300 bg-slate-100 px-3.5 text-xs font-semibold text-slate-600 hover:bg-slate-200"
         >
-          <Clock className="h-3.5 w-3.5 text-amber-600" />
+          <Clock className="h-3.5 w-3.5" />
           <span>7-Day Return Period Active</span>
-        </button>
+        </Button>
 
         <Dialog open={returnNoticeOpen} onOpenChange={setReturnNoticeOpen}>
-          <DialogContent className="max-w-md rounded-2xl p-6">
+          <DialogContent className="max-w-sm">
             <DialogHeader>
-              <DialogTitle className="text-lg font-bold text-[#080D19]">
-                7-Day Return &amp; Exchange Window Active
+              <DialogTitle className="flex items-center gap-2 text-base">
+                <Clock className="h-4 w-4 text-[#245FFF]" /> 7-Day Return Period Active
               </DialogTitle>
-              <DialogDescription className="pt-2 text-sm leading-relaxed text-slate-600">
+              <DialogDescription className="pt-2 text-xs leading-relaxed text-slate-600">
                 The 7-day return &amp; exchange window is active until{" "}
-                <strong className="text-[#080D19]">{unlockDateLabel}</strong>. Your{" "}
-                <strong className="text-[#245FFF]">+3 Months Free Extended Warranty</strong> will
-                unlock right here once the return window closes.
+                <strong className="text-[#080D19]">{unlockInfo.unlockDateLabel}</strong>. Your +3
+                Months Free Extended Warranty will unlock right here once the return window closes.
               </DialogDescription>
             </DialogHeader>
-            <div className="mt-3 flex justify-end">
-              <Button
-                type="button"
-                onClick={() => setReturnNoticeOpen(false)}
-                className="rounded-full bg-[#080D19] px-5 text-xs text-[#F7F8FA]"
-              >
-                Got it
-              </Button>
-            </div>
+            <Button
+              type="button"
+              onClick={() => setReturnNoticeOpen(false)}
+              className="mt-2 h-10 w-full rounded-full bg-[#080D19] text-xs font-semibold text-white"
+            >
+              Got it
+            </Button>
           </DialogContent>
         </Dialog>
       </>
     );
   }
 
-  // STAGE 3: Day 8+ — Unlocked & Ready (Mode A: First-Time Activation)
+  // Stage 3: Day 8+ — Unlocked & Ready (Mode A Activation Modal)
   return (
     <>
-      <button
+      <Button
         type="button"
+        size="sm"
         onClick={() => setModalOpen(true)}
-        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#245FFF] px-4 text-xs font-semibold text-[#F7F8FA] shadow-xs transition hover:bg-[#FF6538]"
+        className="h-8 rounded-full bg-[#245FFF] px-3.5 text-xs font-bold text-white shadow-sm hover:bg-[#1b4de0]"
       >
-        <Shield className="h-3.5 w-3.5" />
+        <ShieldCheck className="h-3.5 w-3.5" />
         <span>Register Extended Warranty (+3M Free)</span>
-      </button>
+      </Button>
 
       <Dialog open={modalOpen} onOpenChange={setModalOpen}>
-        <DialogContent className="max-w-lg rounded-2xl p-6">
-          <DialogHeader>
-            <p className="text-[11px] font-bold uppercase tracking-widest text-[#245FFF]">
-              AMBLAZE / WEBSITE EXCLUSIVE BENEFIT
+        <DialogContent className="max-w-md overflow-hidden p-0">
+          <div className="bg-[#080D19] px-6 py-5 text-white">
+            <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#FF6538]">
+              AMBLAZE Website Exclusive Bonus
             </p>
-            <DialogTitle className="text-xl font-bold text-[#080D19]">
-              Activate +3 Months Free Extended Warranty
-            </DialogTitle>
-            <DialogDescription>
-              Protect your {productName} with 6 Months Total Replacement Coverage at ₹0 cost.
-            </DialogDescription>
-          </DialogHeader>
+            <DialogHeader className="mt-1.5 text-left">
+              <DialogTitle className="font-display text-xl text-white">
+                Activate +3 Months Free Warranty
+              </DialogTitle>
+              <DialogDescription className="text-xs text-slate-300">
+                {productName} · Order {orderNumber}
+              </DialogDescription>
+            </DialogHeader>
+          </div>
 
-          <div className="mt-2 space-y-4">
-            {/* Verification Checklist */}
-            <div className="space-y-2 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs text-emerald-950">
-              <div className="flex items-center gap-2 font-medium">
+          <div className="space-y-4 p-6 text-xs">
+            <div className="space-y-2 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 text-emerald-900">
+              <p className="flex items-center gap-2 font-semibold">
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                <span>Order {orderNumber} &amp; Delivery confirmed.</span>
-              </div>
-              <div className="flex items-center gap-2 font-medium">
+                Order Number &amp; Delivery confirmed.
+              </p>
+              <p className="flex items-center gap-2 font-semibold">
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                <span>7-Day Return window completed without returns.</span>
-              </div>
-              <div className="flex items-center gap-2 font-medium">
+                7-Day Return window completed without returns.
+              </p>
+              <p className="flex items-center gap-2 font-semibold">
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                <span>100% Genuine AMBLAZE purchase verified on amblaze.store.</span>
-              </div>
+                100% Genuine AMBLAZE purchase verified on amblaze.store.
+              </p>
             </div>
 
-            {/* Coverage Calculation Preview */}
-            <div className="space-y-2 rounded-2xl border border-border bg-[#f5f7fc] p-4 text-xs">
+            <div className="rounded-2xl border border-slate-200 bg-[#F7F8FA] p-4 space-y-2">
               <div className="flex justify-between">
-                <span className="text-muted-foreground">Base Standard Warranty</span>
+                <span className="text-slate-600">Base Standard Warranty</span>
                 <strong className="text-[#080D19]">3 Months</strong>
               </div>
               <div className="flex justify-between">
-                <span className="text-muted-foreground">Website Exclusive Bonus</span>
-                <strong className="text-[#245FFF]">+3 Months Free</strong>
+                <span className="text-slate-600">Website Exclusive Bonus</span>
+                <strong className="text-emerald-700">+3 Months Free</strong>
               </div>
-              <div className="flex justify-between border-t border-border pt-2 text-sm">
+              <div className="flex justify-between border-t border-slate-200 pt-2 text-sm">
                 <span className="font-bold text-[#080D19]">Total Active Coverage</span>
-                <strong className="text-emerald-700">
-                  6 Months (until {addSixMonthsFormatted(deliveryAnchor)})
-                </strong>
+                <strong className="font-display text-[#245FFF]">6 Months</strong>
               </div>
             </div>
 
@@ -383,10 +447,15 @@ export function OrderItemWarrantyButton({
               type="button"
               disabled={activating}
               onClick={() => void handleActivateWarranty()}
-              className="h-12 w-full rounded-full bg-[#FF6538] text-sm font-semibold text-[#F7F8FA] hover:bg-[#FF8A54]"
+              className="h-11 w-full rounded-full bg-[#FF6538] text-sm font-bold text-white shadow-md hover:bg-[#FF8A54]"
             >
-              <ShieldCheck className="h-4 w-4" />
-              {activating ? "Generating Certificate..." : "Activate Warranty & Get Certificate"}
+              {activating ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" /> Generating Certificate...
+                </>
+              ) : (
+                "Activate Warranty & Get Certificate"
+              )}
             </Button>
           </div>
         </DialogContent>
