@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import {
   canRegisterWarrantyForOrder,
+  isAdminOwnRecord,
   projectPublicWarrantyVerification,
   type PublicWarrantyVerification,
 } from "@/lib/security-guards";
@@ -77,7 +78,12 @@ function addSixMonths(isoDate: string): string {
   return d.toISOString();
 }
 
-async function assertAdmin(accessToken: string | null | undefined): Promise<string> {
+interface AdminIdentity {
+  userId: string;
+  email: string | null;
+}
+
+async function assertAdmin(accessToken: string | null | undefined): Promise<AdminIdentity> {
   if (!accessToken || !accessToken.trim()) {
     throw new Error("Admin authentication required.");
   }
@@ -86,14 +92,16 @@ async function assertAdmin(accessToken: string | null | undefined): Promise<stri
   if (userErr || !userData.user) {
     throw new Error("Invalid admin session.");
   }
-  const { data: isAdmin, error: roleErr } = await supabaseAdmin.rpc("has_role", {
-    _user_id: userData.user.id,
-    _role: "admin",
-  });
-  if (roleErr || !isAdmin) {
+  const { data: roles, error: roleErr } = await supabaseAdmin
+    .from("user_roles")
+    .select("user_id")
+    .eq("user_id", userData.user.id)
+    .eq("role", "admin")
+    .limit(1);
+  if (roleErr || !roles?.length) {
     throw new Error("Admin privileges required.");
   }
-  return userData.user.id;
+  return { userId: userData.user.id, email: userData.user.email ?? null };
 }
 
 export const registerItemWarrantyFn = createServerFn({ method: "POST" })
@@ -279,9 +287,28 @@ export const adminUpdateWarrantyStatusFn = createServerFn({ method: "POST" })
     }) => data,
   )
   .handler(async ({ data }): Promise<WarrantyRecord> => {
-    await assertAdmin(data.accessToken);
+    const admin = await assertAdmin(data.accessToken);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const warrantiesDb = supabaseAdmin as unknown as WarrantiesTableClient;
+
+    const current = await warrantiesDb
+      .from("warranties")
+      .select("*")
+      .eq("id", data.warrantyId)
+      .maybeSingle();
+    if (current.error || !current.data) {
+      throw new Error(current.error?.message ?? "Warranty not found.");
+    }
+    if (
+      isAdminOwnRecord(
+        current.data.user_id,
+        current.data.customer_email,
+        admin.userId,
+        admin.email,
+      )
+    ) {
+      throw new Error("Admins cannot change a warranty linked to their own account.");
+    }
 
     const patch: Partial<WarrantyRecord> = {
       status: data.status,

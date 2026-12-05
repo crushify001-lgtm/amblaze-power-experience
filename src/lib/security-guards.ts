@@ -138,6 +138,17 @@ export function canRegisterWarrantyForOrder(
   return orderEmail.trim().toLowerCase() === callerEmail.trim().toLowerCase();
 }
 
+export function isAdminOwnRecord(
+  recordOwnerId: string | null,
+  recordEmail: string | null,
+  adminUserId: string,
+  adminEmail: string | null,
+): boolean {
+  if (recordOwnerId === adminUserId) return true;
+  if (!recordEmail || !adminEmail) return false;
+  return recordEmail.trim().toLowerCase() === adminEmail.trim().toLowerCase();
+}
+
 export function projectPublicWarrantyVerification(
   record: PublicWarrantyVerification,
 ): PublicWarrantyVerification {

@@ -7,6 +7,7 @@ import {
   findRazorpayPaymentForOrder,
   hashGuestVerificationToken,
   hasAdminMfaAssurance,
+  isAdminOwnRecord,
   isGuestVerificationToken,
   isRazorpayOrderId,
   isRazorpayPaymentId,
@@ -110,6 +111,19 @@ describe("security guards", () => {
         "2026-01-01",
       ),
     ).toBe(true);
+  });
+
+  it("blocks administrators from changing warranties tied to their account or email", () => {
+    expect(isAdminOwnRecord("admin-1", "buyer@example.com", "admin-1", "admin@example.com")).toBe(
+      true,
+    );
+    expect(
+      isAdminOwnRecord(null, "Admin@Example.com", "admin-1", "admin@example.com"),
+    ).toBe(true);
+    expect(isAdminOwnRecord("customer-1", "buyer@example.com", "admin-1", "admin@example.com")).toBe(
+      false,
+    );
+    expect(isAdminOwnRecord(null, "buyer@example.com", "admin-1", null)).toBe(false);
   });
 
   it("binds guest email confirmation to a confirmed session and its private challenge", async () => {

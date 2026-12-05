@@ -36,6 +36,13 @@
       "when": 1796398459060,
       "tag": "0004_secure_guest_email_and_admin_reads",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796454753638,
+      "tag": "0005_selected_admin_self_dealing_guards",
+      "breakpoints": true
     }
   ]
 }
