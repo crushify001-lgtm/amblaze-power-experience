@@ -876,12 +876,12 @@ function UnlockedAdminConsole({
     setBusyKey("create-banner");
     const client = supabase as unknown as BannersTableClient;
     const { error } = await client.from("promotional_banners").insert({
-      badge: bannerBadge.trim() || "PROMO",
+      badge_text: bannerBadge.trim() || "PROMO",
       headline: bannerHeadline.trim(),
       subtext: bannerSubtext.trim(),
       cta_label: bannerCtaLabel.trim() || "Shop Now",
       cta_link: bannerCtaLink.trim() || "/shop",
-      gradient_class: bannerGradient,
+      bg_gradient: bannerGradient,
       is_active: true,
       sort_order: banners.length + 1,
     });
@@ -1285,10 +1285,10 @@ function UnlockedAdminConsole({
                             </div>
                             <span
                               className={`shrink-0 font-mono font-bold ${
-                                m.delta >= 0 ? "text-emerald-400" : "text-red-400"
+                                m.quantity_delta >= 0 ? "text-emerald-400" : "text-red-400"
                               }`}
                             >
-                              {m.delta >= 0 ? `+${m.delta}` : m.delta}
+                              {m.quantity_delta >= 0 ? `+${m.quantity_delta}` : m.quantity_delta}
                             </span>
                           </div>
                         ))}
@@ -2020,7 +2020,7 @@ function UnlockedAdminConsole({
                         className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#0E1626] p-4 text-xs"
                       >
                         <div>
-                          <span className="font-bold text-[#FF8A54]">{b.badge}</span>{" "}
+                          <span className="font-bold text-[#FF8A54]">{b.badge_text}</span>{" "}
                           <strong className="text-white">{b.headline}</strong>
                           <p className="text-slate-400">{b.subtext}</p>
                         </div>
@@ -2198,10 +2198,10 @@ function UnlockedAdminConsole({
                           </div>
                           <span
                             className={`font-mono font-bold ${
-                              m.delta >= 0 ? "text-emerald-400" : "text-red-400"
+                              m.quantity_delta >= 0 ? "text-emerald-400" : "text-red-400"
                             }`}
                           >
-                            {m.delta >= 0 ? `+${m.delta}` : m.delta}
+                            {m.quantity_delta >= 0 ? `+${m.quantity_delta}` : m.quantity_delta}
                           </span>
                         </div>
                       ))}
