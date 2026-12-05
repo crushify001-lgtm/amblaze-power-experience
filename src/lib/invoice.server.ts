@@ -1,0 +1,194 @@
+/* ============================================================================
+ * AMBLAZE — Server-Only Invoice Generator API Client
+ * SECURITY: Only import inside server handlers (.functions.ts / .server.ts).
+ * Reads INVOICE_API_KEY from server environment secrets.
+ * ========================================================================== */
+
+const DEFAULT_INVOICE_ENDPOINT =
+  "https://amblaze-api-invoice-0099121.netlify.app/api/v1/invoices/generate";
+
+export interface InvoiceOrderItemPayload {
+  name: string;
+  sku: string;
+  quantity: number;
+  unit_price: number;
+  line_total: number;
+}
+
+export interface InvoiceGenerationPayload {
+  order_id: string;
+  order_number: string;
+  invoice_number: string;
+  placed_at: string;
+  currency: "INR";
+  company: {
+    name: string;
+    website: string;
+    support_phone: string;
+  };
+  customer: {
+    name: string;
+    email: string;
+    phone: string;
+    shipping_address: {
+      street_address: string;
+      city: string;
+      state: string;
+      postal_code: string;
+      country: string;
+    };
+  };
+  items: InvoiceOrderItemPayload[];
+  financials: {
+    subtotal_inr: number;
+    discount_inr: number;
+    coupon_code: string | null;
+    delivery_fee_inr: number;
+    total_inr: number;
+    payment_status: string;
+  };
+}
+
+export type InvoiceServerResult =
+  | {
+      ok: true;
+      mode: "url";
+      filename: string;
+      url: string;
+    }
+  | {
+      ok: true;
+      mode: "base64";
+      filename: string;
+      pdfBase64: string;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+interface CachedInvoice {
+  result: Extract<InvoiceServerResult, { ok: true }>;
+  expiresAt: number;
+}
+const invoiceCache = new Map<string, CachedInvoice>();
+const CACHE_TTL_MS = 15 * 60 * 1000;
+
+function stripDataUrlPrefix(raw: string): string {
+  const idx = raw.indexOf("base64,");
+  return idx >= 0 ? raw.slice(idx + "base64,".length).trim() : raw.trim();
+}
+
+export async function requestInvoiceFromApi(
+  payload: InvoiceGenerationPayload,
+): Promise<InvoiceServerResult> {
+  const cached = invoiceCache.get(payload.order_number);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.result;
+  }
+
+  const apiKey = process.env["INVOICE_API_KEY"]?.trim();
+  if (!apiKey) {
+    return {
+      ok: false,
+      error: "Invoice service is not configured (missing INVOICE_API_KEY secret).",
+    };
+  }
+
+  const endpoint = process.env["INVOICE_API_URL"]?.trim() || DEFAULT_INVOICE_ENDPOINT;
+  const filename = `AMBLAZE-Invoice-${payload.order_number}.pdf`;
+
+  let response: Response;
+  try {
+    response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/pdf, application/json",
+        Authorization: `Bearer ${apiKey}`,
+        "X-API-Key": apiKey,
+      },
+      body: JSON.stringify(payload),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Network error contacting invoice API.";
+    return { ok: false, error: `Could not reach invoice service: ${message}` };
+  }
+
+  if (!response.ok) {
+    let detail = "";
+    try {
+      const text = await response.text();
+      detail = text.slice(0, 200);
+    } catch {
+      // ignore body read error
+    }
+    return {
+      ok: false,
+      error: `Invoice API returned ${response.status}${detail ? `: ${detail}` : ""}`,
+    };
+  }
+
+  const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+
+  if (contentType.includes("application/pdf") || contentType.includes("application/octet-stream")) {
+    const buf = await response.arrayBuffer();
+    const pdfBase64 = Buffer.from(buf).toString("base64");
+    const okRes: Extract<InvoiceServerResult, { ok: true }> = {
+      ok: true,
+      mode: "base64",
+      filename,
+      pdfBase64,
+    };
+    invoiceCache.set(payload.order_number, { result: okRes, expiresAt: Date.now() + CACHE_TTL_MS });
+    return okRes;
+  }
+
+  let json: Record<string, unknown>;
+  try {
+    json = (await response.json()) as Record<string, unknown>;
+  } catch {
+    return { ok: false, error: "Invoice API returned an unreadable response." };
+  }
+
+  const hostedUrl =
+    (typeof json["invoice_url"] === "string" && json["invoice_url"]) ||
+    (typeof json["pdf_url"] === "string" && json["pdf_url"]) ||
+    (typeof json["download_url"] === "string" && json["download_url"]) ||
+    (typeof json["url"] === "string" && json["url"]) ||
+    null;
+
+  if (hostedUrl) {
+    const okRes: Extract<InvoiceServerResult, { ok: true }> = {
+      ok: true,
+      mode: "url",
+      filename,
+      url: hostedUrl,
+    };
+    invoiceCache.set(payload.order_number, { result: okRes, expiresAt: Date.now() + CACHE_TTL_MS });
+    return okRes;
+  }
+
+  const base64Field =
+    (typeof json["pdf_base64"] === "string" && json["pdf_base64"]) ||
+    (typeof json["pdfBase64"] === "string" && json["pdfBase64"]) ||
+    (typeof json["pdf"] === "string" && json["pdf"]) ||
+    (typeof json["data"] === "string" && json["data"]) ||
+    null;
+
+  if (base64Field) {
+    const okRes: Extract<InvoiceServerResult, { ok: true }> = {
+      ok: true,
+      mode: "base64",
+      filename,
+      pdfBase64: stripDataUrlPrefix(base64Field),
+    };
+    invoiceCache.set(payload.order_number, { result: okRes, expiresAt: Date.now() + CACHE_TTL_MS });
+    return okRes;
+  }
+
+  return {
+    ok: false,
+    error: "Invoice API succeeded but did not return a PDF file or download URL.",
+  };
+}
