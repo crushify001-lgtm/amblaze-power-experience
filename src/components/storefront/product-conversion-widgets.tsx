@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PRODUCT_KNOWLEDGE } from "@/lib/blaze-ai-knowledge";
 import { formatPrice, productImage, type CatalogProduct } from "@/lib/catalog";
-import { useCart } from "./app-context";
+import { useAuth, useCart } from "./app-context";
 
 /* ============================================================================
  * 1. Pincode Delivery Estimator (India Post Free API + Offline Zone Fallback)
@@ -496,14 +496,14 @@ export function MobileStickyBuyBar({
  * ========================================================================== */
 
 export function WhatsAppHelpFloat({ productName }: { productName: string }) {
-  const rawPhone =
-    (import.meta.env["VITE_WHATSAPP_NUMBER"] as string | undefined)?.replace(/\D/g, "") ?? "";
-  const message = encodeURIComponent(
+  const { user } = useAuth();
+  const lines = [
     `Hi AMBLAZE Team, I'm looking at the ${productName} and have a quick question before placing my order.`,
-  );
-  const href = rawPhone
-    ? `https://wa.me/${rawPhone}?text=${message}`
-    : `https://wa.me/?text=${message}`;
+    ...(user?.email ? [`Account Email: ${user.email}`] : []),
+  ];
+  const href = `https://api.whatsapp.com/send?phone=917388493786&text=${encodeURIComponent(
+    lines.join("\n"),
+  )}`;
 
   return (
     <a
