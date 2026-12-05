@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { formatPrice } from "@/lib/catalog";
 import { lookupOrderByTrackingFn, type LookupTrackingResult } from "@/lib/razorpay.functions";
+import { DownloadInvoiceButton } from "@/components/storefront/download-invoice-button";
 
 export const Route = createFileRoute("/track-order")({
   head: () => ({
@@ -30,7 +31,7 @@ function TrackOrderPage() {
     const cleanedOrder = rawOrder.trim().toUpperCase();
     const cleanedEmail = rawEmail.trim().toLowerCase();
     if (!cleanedOrder || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)) {
-      toast.error("Enter both your Order Number and the email used at checkout.");
+      toast.error("Enter your Order Number and checkout email.");
       return;
     }
 
@@ -39,7 +40,9 @@ function TrackOrderPage() {
 
     try {
       const data = await lookupOrderByTrackingFn({
-        data: { orderNumber: cleanedOrder, email: cleanedEmail },
+        data: { orderNumber: cleanedOrder, email: cleanedEmail } as Parameters<
+          typeof lookupOrderByTrackingFn
+        >[0]["data"],
       });
       setSearching(false);
       if (!data) {
@@ -50,7 +53,7 @@ function TrackOrderPage() {
       setResult(data);
     } catch {
       setSearching(false);
-      toast.error("We couldn't look up that order right now. Please check your Order Number and email.");
+      toast.error("We couldn't look up that order right now. Please try again.");
     }
   }, []);
 
@@ -77,7 +80,7 @@ function TrackOrderPage() {
         <p className="eyebrow">AMBLAZE / ORDER LOOKUP</p>
         <h1 className="text-2xl font-bold text-[#080D19] sm:text-3xl md:text-4xl">Track Your Order</h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          Enter your AMBLAZE order number and checkout email to view current status.
+          Enter your order number and checkout email to view order status and download your tax invoice.
         </p>
       </div>
 
@@ -89,10 +92,10 @@ function TrackOrderPage() {
           <Label htmlFor="track-order-id">Order Number</Label>
           <Input
             id="track-order-id"
-            className="h-11 font-mono"
+            className="h-11 font-mono uppercase"
             value={orderNumber}
             onChange={(e) => setOrderNumber(e.target.value)}
-            placeholder="e.g. AMB-7F9C2B14D8"
+            placeholder="e.g. AMB-9F2B31A8C4"
           />
         </div>
         <div className="space-y-1.5">
@@ -165,9 +168,21 @@ function TrackOrderPage() {
             ))}
           </div>
 
-          <div className="flex justify-between border-t border-border pt-4 text-base font-bold text-[#080D19]">
-            <span>Total</span>
-            <span>{formatPrice(result.total_inr ?? result.subtotal_inr)}</span>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+            <div className="flex items-baseline gap-3 text-base font-bold text-[#080D19]">
+              <span>Total</span>
+              <span>{formatPrice(result.total_inr ?? result.subtotal_inr)}</span>
+            </div>
+
+            {result.payment_status === "paid" && result.status !== "cancelled" && (
+              <DownloadInvoiceButton
+                orderNumber={result.order_number}
+                email={email.trim().toLowerCase()}
+                label="Download Tax Invoice"
+                size="sm"
+                className="h-9 px-4 text-xs"
+              />
+            )}
           </div>
         </section>
       )}
