@@ -31,6 +31,7 @@ import {
   verifyRazorpayPaymentFn,
 } from "@/lib/razorpay.functions";
 import { useAuth, useCart } from "@/components/storefront/app-context";
+import { DownloadInvoiceButton } from "@/components/storefront/download-invoice-button";
 
 const COUPON_STORAGE_KEY = "amblaze.coupon.v1";
 const OTP_COOLDOWN_KEY = "amblaze_otp_cooldown_expires_at";
@@ -833,7 +834,13 @@ function CheckoutPage() {
             </div>
           </div>
 
-          <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
+          <div className="mt-7 flex flex-col flex-wrap justify-center gap-3 sm:flex-row">
+            <DownloadInvoiceButton
+              orderNumber={confirmedOrder.orderNumber}
+              email={confirmedOrder.email}
+              variant="primary"
+              className="h-11 px-6"
+            />
             <a
               href={trackUrl}
               className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[#FF6538] px-6 text-sm font-semibold text-[#F7F8FA] transition hover:bg-[#FF8A54]"
