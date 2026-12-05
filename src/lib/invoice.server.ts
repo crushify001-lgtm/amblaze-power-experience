@@ -8,45 +8,78 @@ const DEFAULT_INVOICE_ENDPOINT =
   "https://amblaze-api-invoice-0099121.netlify.app/api/v1/invoices/generate";
 
 export interface InvoiceOrderItemPayload {
+  index: number;
   name: string;
+  description: string;
   sku: string;
   quantity: number;
   unit_price: number;
+  unit_price_inr: number;
   line_total: number;
+  total: number;
 }
 
 export interface InvoiceGenerationPayload {
   order_id: string;
   order_number: string;
   invoice_number: string;
+  invoice_date: string;
   placed_at: string;
+  delivered_at: string | null;
+  order_status: string;
   currency: "INR";
+  currency_symbol: "₹";
   company: {
     name: string;
+    tagline: string;
     website: string;
+    logo_url: string;
+    support_email: string;
     support_phone: string;
+    country: string;
   };
   customer: {
     name: string;
+    recipient_name: string;
     email: string;
     phone: string;
+    address: string;
     shipping_address: {
       street_address: string;
       city: string;
       state: string;
       postal_code: string;
       country: string;
+      delivery_notes: string;
+      courier_name: string;
+      tracking_number: string;
     };
+  };
+  payment: {
+    status: string;
+    method: string;
+    gateway: string;
+    transaction_id: string | null;
+    paid_at: string | null;
   };
   items: InvoiceOrderItemPayload[];
   financials: {
+    subtotal: number;
     subtotal_inr: number;
+    discount: number;
     discount_inr: number;
     coupon_code: string | null;
+    delivery_fee: number;
     delivery_fee_inr: number;
+    shipping_label: string;
+    total: number;
     total_inr: number;
-    payment_status: string;
+    amount_paid_inr: number;
+    balance_due_inr: number;
+    tax_note: string;
   };
+  notes: string;
+  terms: string;
 }
 
 export type InvoiceServerResult =
@@ -119,7 +152,7 @@ export async function requestInvoiceFromApi(
     let detail = "";
     try {
       const text = await response.text();
-      detail = text.slice(0, 200);
+      detail = text.slice(0, 220);
     } catch {
       // ignore body read error
     }
