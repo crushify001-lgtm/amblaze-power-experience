@@ -1,460 +1,539 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { useEffect, useMemo, useState, type FormEvent, type RefObject } from "react";
+import { Link } from "@tanstack/react-router";
 import {
-  AlertCircle,
-  Ban,
-  Check,
   CheckCircle2,
-  Clock,
-  Copy,
   Loader2,
+  MapPin,
   MessageCircle,
-  Package,
-  Search,
-  ShieldAlert,
+  Plus,
   ShieldCheck,
-  Wrench,
+  ShoppingBag,
+  Smartphone,
+  Truck,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { verifyWarrantyPublicFn } from "@/lib/warranty.functions";
+import { PRODUCT_KNOWLEDGE } from "@/lib/blaze-ai-knowledge";
+import { formatPrice, productImage, type CatalogProduct } from "@/lib/catalog";
+import { useAuth, useCart } from "./app-context";
 
-const WARRANTY_CODE_REGEX = /^AMB-WRT-\d{4}-[A-Z0-9]{6}$/;
+const DEFAULT_WHATSAPP_NUMBER = "917388493786";
 
-function sanitizeWarrantyCode(raw: string): string {
-  return raw
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9-]/g, "");
+/* ============================================================================
+ * 1. Pincode Delivery Estimator (India Post Free API + Offline Zone Fallback)
+ * ========================================================================== */
+
+function estimateDaysFromPin(pin: string): string {
+  const prefix = pin.slice(0, 2);
+  if (["11", "20"].includes(prefix)) return "1–2 business days";
+  if (["12", "30", "38", "40", "41", "50", "56", "60", "70"].includes(prefix)) {
+    return "2–3 business days";
+  }
+  if (["78", "79", "18", "19"].includes(prefix)) return "4–6 business days";
+  return "3–5 business days";
 }
 
-function formatIndianDate(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
-}
+export function PincodeDeliveryWidget() {
+  const [pin, setPin] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<{ text: string; tone: "ok" | "error" } | null>(null);
 
-function computeEndDateIso(deliveredAt: string | null | undefined, fallbackExpires?: string | null): string {
-  if (fallbackExpires) return fallbackExpires;
-  if (!deliveredAt) return new Date().toISOString();
-  const d = new Date(deliveredAt);
-  if (Number.isNaN(d.getTime())) return new Date().toISOString();
-  d.setDate(d.getDate() + 180);
-  return d.toISOString();
-}
-
-interface PublicVerifiedWarranty {
-  warranty_number: string;
-  product_name: string;
-  delivered_at: string;
-  valid_until: string;
-  status: "active" | "claimed" | "void";
-}
-
-function extractPublicWarranty(raw: unknown): PublicVerifiedWarranty | null {
-  if (!raw || typeof raw !== "object") return null;
-  const obj = raw as Record<string, unknown>;
-  const record =
-    obj["warranty"] && typeof obj["warranty"] === "object"
-      ? (obj["warranty"] as Record<string, unknown>)
-      : obj["found"] === false
-        ? null
-        : obj;
-
-  if (!record) return null;
-  const warrantyNumber = record["warranty_number"];
-  if (typeof warrantyNumber !== "string" || !warrantyNumber) return null;
-
-  const productName =
-    typeof record["product_name"] === "string" && record["product_name"]
-      ? record["product_name"]
-      : "AMBLAZE Product";
-  const deliveredAt =
-    typeof record["delivered_at"] === "string" && record["delivered_at"]
-      ? record["delivered_at"]
-      : new Date().toISOString();
-  const rawExpiry =
-    typeof record["extended_expires_at"] === "string" && record["extended_expires_at"]
-      ? record["extended_expires_at"]
-      : typeof record["expires_at"] === "string" && record["expires_at"]
-        ? record["expires_at"]
-        : null;
-  const rawStatus =
-    typeof record["status"] === "string" ? record["status"].toLowerCase() : "active";
-  const status: "active" | "claimed" | "void" =
-    rawStatus === "claimed" || rawStatus === "void" ? rawStatus : "active";
-
-  // Strictly non-PII fields only — never read or expose buyer name, email, phone, address, or totals
-  return {
-    warranty_number: warrantyNumber,
-    product_name: productName,
-    delivered_at: deliveredAt,
-    valid_until: computeEndDateIso(deliveredAt, rawExpiry),
-    status,
-  };
-}
-
-export const Route = createFileRoute("/warranty")({
-  validateSearch: (search: Record<string, unknown>): { code?: string } => {
-    const raw = typeof search["code"] === "string" ? sanitizeWarrantyCode(search["code"]) : "";
-    return raw ? { code: raw } : {};
-  },
-  head: () => ({
-    meta: [
-      { title: "Warranty Verification & Extended Coverage | AMBLAZE" },
-      {
-        name: "description",
-        content:
-          "Verify your AMBLAZE Extended Warranty Certificate (3 Months Standard + 3 Months Free Website Exclusive = 6 Months Total Coverage).",
-      },
-    ],
-  }),
-  component: WarrantyVerificationPage,
-});
-
-function WarrantyVerificationPage() {
-  const search = Route.useSearch();
-  const initialCode = search.code ?? "";
-
-  const [codeInput, setCodeInput] = useState(initialCode);
-  const [verifying, setVerifying] = useState(false);
-  const [verified, setVerified] = useState<PublicVerifiedWarranty | null>(null);
-  const [notFoundCode, setNotFoundCode] = useState<string | null>(null);
-  const [formatError, setFormatError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-
-  const runVerification = useCallback(async (rawCode: string) => {
-    const cleaned = sanitizeWarrantyCode(rawCode);
-    setCodeInput(cleaned);
-    setFormatError(null);
-    setNotFoundCode(null);
-    setVerified(null);
-
-    if (!WARRANTY_CODE_REGEX.test(cleaned)) {
-      setFormatError(
-        "Enter a valid AMBLAZE Warranty ID in the format AMB-WRT-YYYY-XXXXXX (e.g. AMB-WRT-2026-9F4K2B).",
-      );
+  async function handleCheck(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const cleaned = pin.trim();
+    if (!/^[1-9]\d{5}$/.test(cleaned)) {
+      setResult({ text: "Enter a valid 6-digit Indian PIN code.", tone: "error" });
       return;
     }
 
-    setVerifying(true);
+    setLoading(true);
+    const days = estimateDaysFromPin(cleaned);
     try {
-      const res = await verifyWarrantyPublicFn({
-        data: { warrantyNumber: cleaned },
-      });
-      const parsed = extractPublicWarranty(res);
-      if (!parsed) {
-        setNotFoundCode(cleaned);
+      const res = await fetch(`https://api.postalpincode.in/pincode/${cleaned}`);
+      const json = (await res.json()) as unknown;
+      const first = Array.isArray(json)
+        ? (json[0] as { Status?: string; PostOffice?: Array<{ District?: string; State?: string }> })
+        : null;
+      const office = first?.Status === "Success" ? first.PostOffice?.[0] : null;
+      if (office?.District) {
+        setResult({
+          text: `Delivery in ${days} to ${office.District} (${cleaned}) • Free Shipping`,
+          tone: "ok",
+        });
       } else {
-        setVerified(parsed);
+        setResult({
+          text: `Delivery in ${days} to PIN ${cleaned} • Free Shipping`,
+          tone: "ok",
+        });
       }
     } catch {
-      setNotFoundCode(cleaned);
+      setResult({
+        text: `Delivery in ${days} to PIN ${cleaned} • Free Shipping`,
+        tone: "ok",
+      });
     } finally {
-      setVerifying(false);
-    }
-  }, []);
-
-  // Auto-verify immediately when arriving via QR code (?code=AMB-WRT-...)
-  useEffect(() => {
-    if (initialCode) {
-      setCodeInput(initialCode);
-      void runVerification(initialCode);
-    }
-  }, [initialCode, runVerification]);
-
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    void runVerification(codeInput);
-  }
-
-  async function handleCopyId(id: string) {
-    try {
-      await navigator.clipboard.writeText(id);
-      setCopied(true);
-      toast.success("Warranty ID copied");
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      toast.error("Could not copy Warranty ID.");
+      setLoading(false);
     }
   }
-
-  const isExpired = verified
-    ? new Date(verified.valid_until).getTime() < Date.now()
-    : false;
-
-  const rawWaNumber =
-    (import.meta.env["VITE_WHATSAPP_NUMBER"] as string | undefined)?.replace(/\D/g, "") ||
-    "919999999999";
-
-  const whatsappClaimHref = verified
-    ? `https://wa.me/${rawWaNumber}?text=${encodeURIComponent(
-        `Hi AMBLAZE Team, I would like to claim warranty service for my ${verified.product_name}. My Warranty ID is ${verified.warranty_number}.`,
-      )}`
-    : "#";
-
-  const statusMeta = !verified
-    ? null
-    : verified.status === "void"
-      ? {
-          label: "Void / Cancelled",
-          badgeClass: "bg-red-500/15 text-red-700 border-red-200",
-          icon: <Ban className="h-4 w-4 text-red-600" aria-hidden="true" />,
-        }
-      : verified.status === "claimed"
-        ? {
-            label: "Replacement Claimed",
-            badgeClass: "bg-amber-500/15 text-amber-800 border-amber-200",
-            icon: <Wrench className="h-4 w-4 text-amber-600" aria-hidden="true" />,
-          }
-        : isExpired
-          ? {
-              label: "Expired",
-              badgeClass: "bg-slate-200 text-slate-700 border-slate-300",
-              icon: <Clock className="h-4 w-4 text-slate-600" aria-hidden="true" />,
-            }
-          : {
-              label: "Verified Active (3M Base + 3M Extended)",
-              badgeClass: "bg-emerald-500/15 text-emerald-800 border-emerald-200",
-              icon: <CheckCircle2 className="h-4 w-4 text-emerald-600" aria-hidden="true" />,
-            };
 
   return (
-    <main className="mx-auto w-full max-w-[780px] px-4 py-10 sm:px-6 md:py-16">
-      {/* Header */}
-      <div className="mb-8 border-b border-border pb-6">
-        <p className="eyebrow">AMBLAZE / PRODUCT PROTECTION</p>
-        <h1 className="font-display text-2xl font-bold tracking-tight text-[#080D19] sm:text-3xl md:text-4xl">
-          Warranty Certificate Verification
-        </h1>
-        <p className="mt-2 text-sm text-muted-foreground">
-          Verify any AMBLAZE Extended Warranty Certificate (3 Months Standard + 3 Months Free
-          Website Exclusive Extension = 6 Months Total Coverage).
+    <div className="mt-5 rounded-2xl border border-border bg-[#f5f7fc] p-4">
+      <div className="mb-2.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#080D19]">
+        <MapPin className="h-3.5 w-3.5 text-[#245FFF]" />
+        <span>Check Delivery Speed</span>
+      </div>
+      <form onSubmit={(e) => void handleCheck(e)} className="flex gap-2">
+        <Input
+          type="text"
+          inputMode="numeric"
+          maxLength={6}
+          value={pin}
+          onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
+          placeholder="Enter 6-digit pincode (e.g. 400001)"
+          aria-label="Enter 6-digit pincode"
+          className="h-10 bg-white text-sm"
+        />
+        <Button
+          type="submit"
+          variant="outline"
+          disabled={loading}
+          className="h-10 shrink-0 rounded-xl border-[#080D19] px-4 text-xs font-semibold text-[#080D19]"
+        >
+          {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Check"}
+        </Button>
+      </form>
+      {result && (
+        <p
+          className={`mt-2.5 flex items-center gap-1.5 text-xs font-semibold ${
+            result.tone === "ok" ? "text-emerald-700" : "text-red-600"
+          }`}
+        >
+          {result.tone === "ok" && <Truck className="h-3.5 w-3.5 shrink-0" />}
+          <span>{result.text}</span>
         </p>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================================
+ * 2. "Will It Fast-Charge My Phone?" Brand + Model Compatibility Finder
+ * ========================================================================== */
+
+interface DeviceCompatibilitySpec {
+  model: string;
+  port: "usb-c" | "lightning";
+  maxWattLabel: string;
+  chargeTime: string;
+  recommendedCharger: string;
+  recommendedCable: string;
+}
+
+const PHONE_CATALOG: Record<string, DeviceCompatibilitySpec[]> = {
+  Apple: [
+    {
+      model: "iPhone 16 / 16 Pro / 16 Pro Max",
+      port: "usb-c",
+      maxWattLabel: "25W–27W USB-PD",
+      chargeTime: "0 to 50% in ~25 mins",
+      recommendedCharger: "charger-25w-pd",
+      recommendedCable: "cable-type-c-to-c",
+    },
+    {
+      model: "iPhone 15 / 15 Plus / 15 Pro",
+      port: "usb-c",
+      maxWattLabel: "25W–27W USB-PD",
+      chargeTime: "0 to 50% in ~25 mins",
+      recommendedCharger: "charger-25w-pd",
+      recommendedCable: "cable-type-c-to-c",
+    },
+    {
+      model: "iPhone 14 / 13 / 12 / 11 (Lightning)",
+      port: "lightning",
+      maxWattLabel: "20W–27W USB-PD (Lightning)",
+      chargeTime: "0 to 50% in ~30 mins",
+      recommendedCharger: "charger-25w-pd-3a",
+      recommendedCable: "cable-lightning",
+    },
+  ],
+  Samsung: [
+    {
+      model: "Galaxy S25 / S24 / S23 Ultra & Plus",
+      port: "usb-c",
+      maxWattLabel: "25W Super Fast Charging (USB-PD)",
+      chargeTime: "0 to 50% in ~27 mins",
+      recommendedCharger: "charger-25w-pd",
+      recommendedCable: "cable-type-c-to-c",
+    },
+    {
+      model: "Galaxy A55 / A35 / M-Series / Z Flip",
+      port: "usb-c",
+      maxWattLabel: "25W Super Fast Charging",
+      chargeTime: "0 to 50% in ~28 mins",
+      recommendedCharger: "charger-25w-pd",
+      recommendedCable: "cable-type-c-to-c",
+    },
+  ],
+  OnePlus: [
+    {
+      model: "OnePlus 12 / 12R / 11 / 10 Pro",
+      port: "usb-c",
+      maxWattLabel: "65W–80W High-Current Rapid Charge",
+      chargeTime: "0 to 50% in ~16–20 mins",
+      recommendedCharger: "charger-80w",
+      recommendedCable: "cable-type-c-to-c",
+    },
+    {
+      model: "OnePlus Nord 4 / Nord CE 4",
+      port: "usb-c",
+      maxWattLabel: "65W High-Current Fast Charge",
+      chargeTime: "0 to 50% in ~19 mins",
+      recommendedCharger: "charger-65w",
+      recommendedCable: "cable-type-c-to-c",
+    },
+  ],
+  "Xiaomi / Redmi / Poco": [
+    {
+      model: "Xiaomi 14 / Redmi Note 13–14 Pro / Poco F6",
+      port: "usb-c",
+      maxWattLabel: "65W High-Current Fast Charge (5.4A)",
+      chargeTime: "0 to 50% in ~19 mins",
+      recommendedCharger: "charger-65w",
+      recommendedCable: "cable-usb-a-to-c",
+    },
+  ],
+  "Google Pixel / Nothing": [
+    {
+      model: "Pixel 9 / 8 / 7 / Nothing Phone (2 / 2a)",
+      port: "usb-c",
+      maxWattLabel: "25W–30W USB-PD",
+      chargeTime: "0 to 50% in ~28 mins",
+      recommendedCharger: "charger-25w-pd-3a",
+      recommendedCable: "cable-type-c-to-c",
+    },
+  ],
+};
+
+export function PhoneCompatibilityWidget({ product }: { product: CatalogProduct }) {
+  const brands = Object.keys(PHONE_CATALOG);
+  const [brand, setBrand] = useState(brands[0] ?? "Apple");
+  const models = PHONE_CATALOG[brand] ?? [];
+  const [modelIndex, setModelIndex] = useState(0);
+
+  const selectedModel = models[modelIndex] ?? models[0];
+  const isCable = product.slug.startsWith("cable-");
+
+  const compatibility = useMemo(() => {
+    if (!selectedModel) return null;
+    if (isCable) {
+      if (product.slug === "cable-4-in-1") {
+        return {
+          compatible: true,
+          message: `100% Compatible! Modular 4-in-1 tips support ${selectedModel.model} (${selectedModel.maxWattLabel}) with 5-Core temperature-safe wiring.`,
+          altSlug: null,
+        };
+      }
+      if (selectedModel.port === "lightning" && product.slug !== "cable-lightning") {
+        return {
+          compatible: false,
+          message: `${selectedModel.model} uses a Lightning port. Switch to our 27W Type-C to Lightning Cable or 4-in-1 Braided Cable.`,
+          altSlug: selectedModel.recommendedCable,
+        };
+      }
+      if (selectedModel.port === "usb-c" && product.slug === "cable-lightning") {
+        return {
+          compatible: false,
+          message: `${selectedModel.model} uses a USB-C port. Switch to our 65W 5-Core Type-C to C Cable or 4-in-1 Braided Cable.`,
+          altSlug: selectedModel.recommendedCable,
+        };
+      }
+      return {
+        compatible: true,
+        message: `100% Compatible! Delivers ${selectedModel.maxWattLabel} (${selectedModel.chargeTime}) with 5-Core pure copper protection.`,
+        altSlug: null,
+      };
+    }
+
+    return {
+      compatible: true,
+      message: `100% Compatible! Safely delivers ${selectedModel.maxWattLabel} (${selectedModel.chargeTime}) with multi-layer thermal protection.`,
+      altSlug: null,
+    };
+  }, [isCable, product.slug, selectedModel]);
+
+  return (
+    <div className="mt-5 rounded-2xl border border-border bg-white p-4">
+      <div className="mb-3 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#080D19]">
+        <Smartphone className="h-3.5 w-3.5 text-[#FF6538]" />
+        <span>Will It Fast-Charge My Phone?</span>
       </div>
 
-      {/* Verification Search Bar */}
-      <form
-        onSubmit={handleSubmit}
-        className="rounded-2xl border border-border bg-white p-4 shadow-xs sm:p-6"
-      >
-        <label
-          htmlFor="warranty-code-input"
-          className="mb-2 block text-xs font-bold uppercase tracking-wider text-[#080D19]"
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <select
+          aria-label="Select phone brand"
+          value={brand}
+          onChange={(e) => {
+            setBrand(e.target.value);
+            setModelIndex(0);
+          }}
+          className="h-10 rounded-xl border border-border bg-slate-50 px-3 text-sm text-[#080D19] outline-none focus:border-[#245FFF]"
         >
-          Warranty Certificate ID
-        </label>
-        <div className="flex flex-col gap-2.5 sm:flex-row">
-          <div className="relative flex-1">
-            <Search
-              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
-              aria-hidden="true"
-            />
-            <Input
-              id="warranty-code-input"
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              value={codeInput}
-              onChange={(e) => setCodeInput(sanitizeWarrantyCode(e.target.value))}
-              placeholder="AMB-WRT-2026-9F4K2B"
-              className="h-11 pl-10 font-mono text-sm uppercase tracking-wider"
-            />
-          </div>
-          <Button
-            type="submit"
-            disabled={verifying}
-            className="h-11 shrink-0 rounded-xl bg-[#080D19] px-6 text-sm font-semibold text-white hover:bg-[#101A2D]"
-          >
-            {verifying ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Verifying...
-              </>
-            ) : (
-              "Verify Certificate"
+          {brands.map((b) => (
+            <option key={b} value={b}>
+              {b}
+            </option>
+          ))}
+        </select>
+
+        <select
+          aria-label="Select phone model"
+          value={modelIndex}
+          onChange={(e) => setModelIndex(Number(e.target.value))}
+          className="h-10 rounded-xl border border-border bg-slate-50 px-3 text-sm text-[#080D19] outline-none focus:border-[#245FFF]"
+        >
+          {models.map((m, idx) => (
+            <option key={m.model} value={idx}>
+              {m.model}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {compatibility && (
+        <div
+          className={`mt-3 flex items-start gap-2 rounded-xl p-3 text-xs leading-relaxed ${
+            compatibility.compatible
+              ? "border border-emerald-200 bg-emerald-50/80 text-emerald-900"
+              : "border border-amber-200 bg-amber-50/90 text-amber-950"
+          }`}
+        >
+          {compatibility.compatible ? (
+            <Zap className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+          ) : (
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          )}
+          <div>
+            <p className="font-medium">{compatibility.message}</p>
+            {compatibility.altSlug && (
+              <Link
+                to="/product/$slug"
+                params={{ slug: compatibility.altSlug }}
+                className="mt-1 inline-block font-bold text-[#245FFF] underline"
+              >
+                View recommended match →
+              </Link>
             )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================================
+ * 3. "Frequently Bought Together" 1-Click Bundle
+ * ========================================================================== */
+
+export function FrequentlyBoughtTogetherWidget({
+  product,
+  allProducts,
+}: {
+  product: CatalogProduct;
+  allProducts: CatalogProduct[];
+}) {
+  const { add, setCartOpen } = useCart();
+
+  const companion = useMemo(() => {
+    const knowledge = PRODUCT_KNOWLEDGE[product.slug];
+    const preferredSlugs = knowledge?.pairSlugs ?? [];
+    for (const slug of preferredSlugs) {
+      const found = allProducts.find(
+        (p) => p.slug === slug && (p.stock_qty === null || p.stock_qty > 0),
+      );
+      if (found) return found;
+    }
+    const oppositePrefix = product.slug.startsWith("charger-") ? "cable-" : "charger-";
+    return (
+      allProducts.find(
+        (p) => p.slug.startsWith(oppositePrefix) && (p.stock_qty === null || p.stock_qty > 0),
+      ) ?? null
+    );
+  }, [allProducts, product.slug]);
+
+  if (!companion || product.stock_qty === 0) return null;
+
+  const bundleTotal = product.price_inr + companion.price_inr;
+  const imgA = productImage(product);
+  const imgB = productImage(companion);
+
+  function handleAddBoth() {
+    if (!companion) return;
+    add(product);
+    add(companion);
+    toast.success("Power Duo added to your bag!");
+    setCartOpen(true);
+  }
+
+  return (
+    <section className="mt-6 rounded-2xl border border-orange-200/80 bg-gradient-to-br from-orange-50/50 to-white p-4 sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs font-bold uppercase tracking-wider text-[#FF6538]">
+          Frequently Bought Together · Power Duo
+        </p>
+        <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+          Optimal Speed Pairing
+        </span>
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <div className="flex items-center gap-2">
+          {imgA && (
+            <img
+              src={imgA}
+              alt={product.name}
+              className="h-14 w-14 rounded-xl border border-border bg-white object-contain p-1.5"
+            />
+          )}
+          <Plus className="h-4 w-4 text-muted-foreground" />
+          {imgB && (
+            <img
+              src={imgB}
+              alt={companion.name}
+              className="h-14 w-14 rounded-xl border border-border bg-white object-contain p-1.5"
+            />
+          )}
+        </div>
+
+        <div className="min-w-0 flex-1 text-xs">
+          <p className="font-semibold text-[#080D19]">
+            {product.name} + {companion.name}
+          </p>
+          <p className="mt-1 text-sm font-bold text-[#080D19]">
+            Total: {formatPrice(bundleTotal)}
+          </p>
+        </div>
+
+        <Button
+          type="button"
+          onClick={handleAddBoth}
+          className="h-10 w-full rounded-full bg-[#080D19] px-5 text-xs font-semibold text-white hover:bg-[#101A2D] sm:w-auto"
+        >
+          <ShoppingBag className="h-3.5 w-3.5" /> 1-Click Add Both to Bag
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+/* ============================================================================
+ * 4. Mobile Sticky "Add to Bag / Buy Now" Bar (IntersectionObserver)
+ * ========================================================================== */
+
+export function MobileStickyBuyBar({
+  product,
+  targetRef,
+  onAddToBag,
+  onBuyNow,
+}: {
+  product: CatalogProduct;
+  targetRef: RefObject<HTMLDivElement | null>;
+  onAddToBag: () => void;
+  onBuyNow: () => void;
+}) {
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    const el = targetRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (entry) {
+          setVisible(!entry.isIntersecting);
+        }
+      },
+      { threshold: 0.1 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [targetRef]);
+
+  if (!visible || product.stock_qty === 0) return null;
+
+  return (
+    <div className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 px-4 py-3 shadow-2xl backdrop-blur md:hidden">
+      <div className="mx-auto flex max-w-lg items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="truncate text-xs font-bold text-[#080D19]">{product.name}</p>
+          <p className="text-sm font-extrabold text-[#245FFF]">{formatPrice(product.price_inr)}</p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={onAddToBag}
+            className="h-10 rounded-full border-[#080D19] px-3.5 text-xs font-semibold text-[#080D19]"
+          >
+            Add
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            onClick={onBuyNow}
+            className="h-10 rounded-full bg-[#FF6538] px-4 text-xs font-semibold text-white hover:bg-[#FF8A54]"
+          >
+            Buy Now
           </Button>
         </div>
+      </div>
+    </div>
+  );
+}
 
-        {formatError && (
-          <p className="mt-3 flex items-start gap-2 text-xs font-medium text-amber-700">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{formatError}</span>
-          </p>
-        )}
-      </form>
+/* ============================================================================
+ * 5. Floating WhatsApp Instant Help Button (Positioned Bottom-Left)
+ * ========================================================================== */
 
-      {/* Non-Intrusive Auto-Verification Loading State */}
-      {verifying && (
-        <div className="mt-6 flex items-center justify-center gap-3 rounded-2xl border border-[#245FFF]/20 bg-[#F7F8FA] p-6 text-sm font-semibold text-[#080D19]">
-          <Loader2 className="h-5 w-5 animate-spin text-[#245FFF]" aria-hidden="true" />
-          <span>Verifying certificate authenticity...</span>
-        </div>
-      )}
+export function WhatsAppHelpFloat({ productName }: { productName: string }) {
+  const { user } = useAuth();
+  const rawPhone =
+    (import.meta.env["VITE_WHATSAPP_NUMBER"] as string | undefined)?.replace(/\D/g, "") ||
+    DEFAULT_WHATSAPP_NUMBER;
+  const emailSuffix = user?.email ? ` My account email is ${user.email}.` : "";
+  const message = encodeURIComponent(
+    `Hi AMBLAZE Team, I'm looking at the ${productName} and have a quick question before placing my order.${emailSuffix}`,
+  );
+  const href = `https://wa.me/${rawPhone}?text=${message}`;
 
-      {/* Not Found / Invalid State */}
-      {!verifying && notFoundCode && (
-        <section
-          role="alert"
-          className="mt-6 flex items-start gap-3 rounded-2xl border border-red-200 bg-red-50/80 p-5 text-sm text-red-900"
-        >
-          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-red-600" aria-hidden="true" />
-          <div>
-            <p className="font-bold">Certificate Not Found</p>
-            <p className="mt-1 text-xs leading-relaxed text-red-800">
-              No genuine AMBLAZE warranty certificate matched{" "}
-              <strong className="font-mono">{notFoundCode}</strong>. If you recently registered,
-              please allow a moment or verify the code on your invoice.
-            </p>
-          </div>
-        </section>
-      )}
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={`Ask about ${productName} on WhatsApp`}
+      className="fixed bottom-4 left-4 z-40 inline-flex h-11 items-center gap-2 rounded-full bg-[#25D366] px-4 text-xs font-bold text-white shadow-lg transition hover:scale-[1.03] hover:bg-[#1ebe5d] sm:bottom-6 sm:left-6"
+    >
+      <MessageCircle className="h-4 w-4" />
+      <span className="hidden sm:inline">WhatsApp Help</span>
+    </a>
+  );
+}
 
-      {/* Verified High-Contrast AMBLAZE Status Card (Zero PII) */}
-      {!verifying && verified && statusMeta && (
-        <section className="mt-6 overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-md">
-          {/* Dark Obsidian Top Header */}
-          <div className="bg-[#080D19] px-6 py-5 text-white">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#245FFF]/20 text-[#245FFF]">
-                  <ShieldCheck className="h-6 w-6" aria-hidden="true" />
-                </div>
-                <div>
-                  <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">
-                    AMBLAZE Official Verification
-                  </p>
-                  <p className="font-mono text-base font-bold tracking-wider text-white sm:text-lg">
-                    {verified.warranty_number}
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => void handleCopyId(verified.warranty_number)}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-4 text-xs font-semibold text-white transition hover:bg-white/20"
-              >
-                {copied ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                <span>{copied ? "Copied" : "Copy ID"}</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-6 p-6">
-            {/* Status Badge */}
-            <div
-              className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-bold ${statusMeta.badgeClass}`}
-            >
-              {statusMeta.icon}
-              <span>{statusMeta.label}</span>
-            </div>
-
-            {/* Verified Device & Coverage Details */}
-            <div className="grid grid-cols-1 gap-4 rounded-2xl border border-slate-200/80 bg-[#F7F8FA] p-4 sm:grid-cols-3">
-              <div className="sm:col-span-3">
-                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  Covered Product
-                </span>
-                <p className="mt-1 font-display text-base font-bold text-[#080D19]">
-                  {verified.product_name}
-                </p>
-              </div>
-              <div>
-                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  Delivery Date
-                </span>
-                <p className="mt-1 text-sm font-bold text-[#080D19]">
-                  {formatIndianDate(verified.delivered_at)}
-                </p>
-              </div>
-              <div>
-                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  Valid Until (180 Days)
-                </span>
-                <p className="mt-1 text-sm font-bold text-emerald-700">
-                  {formatIndianDate(verified.valid_until)}
-                </p>
-              </div>
-              <div>
-                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  Coverage Plan
-                </span>
-                <p className="mt-1 text-sm font-bold text-[#245FFF]">3M Base + 3M Free</p>
-              </div>
-            </div>
-
-            {/* 180-Day Coverage Visual Bar */}
-            <div>
-              <p className="mb-2 text-xs font-bold uppercase tracking-wider text-[#080D19]">
-                Coverage Breakdown (180 Days Total)
-              </p>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="rounded-xl border border-slate-200 bg-[#080D19] p-3 text-white">
-                  <div className="h-1.5 w-full rounded-full bg-[#245FFF]" />
-                  <p className="mt-2 text-xs font-bold">Days 1–90</p>
-                  <p className="text-[11px] text-slate-300">Standard Replacement Coverage</p>
-                </div>
-                <div className="rounded-xl border border-[#245FFF]/30 bg-[#101A2D] p-3 text-white">
-                  <div className="h-1.5 w-full rounded-full bg-[#FF6538]" />
-                  <p className="mt-2 text-xs font-bold">Days 91–180</p>
-                  <p className="text-[11px] text-slate-300">
-                    AMBLAZE Website Exclusive Extended Shield
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* 1-Tap WhatsApp Claim & Account Actions */}
-            <div className="flex flex-col gap-3 border-t border-slate-200 pt-5 sm:flex-row">
-              <Button
-                asChild
-                className="min-h-[46px] flex-1 rounded-full bg-[#25D366] px-6 text-sm font-bold text-white hover:bg-[#1ebe5d]"
-              >
-                <a href={whatsappClaimHref} target="_blank" rel="noopener noreferrer">
-                  <MessageCircle className="h-4 w-4" aria-hidden="true" /> Claim Warranty on
-                  WhatsApp
-                </a>
-              </Button>
-              <Button
-                asChild
-                variant="outline"
-                className="min-h-[46px] rounded-full border-[#080D19]/25 px-6 text-sm font-semibold text-[#080D19]"
-              >
-                <Link to="/account/orders">
-                  <Package className="h-4 w-4" aria-hidden="true" /> Go to Your Orders
-                </Link>
-              </Button>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* How to Activate Extended Warranty Info Card */}
-      <section className="mt-8 rounded-2xl border border-border bg-[#F7F8FA] p-5 text-xs leading-relaxed text-slate-600 sm:p-6">
-        <p className="font-display text-sm font-bold text-[#080D19]">
-          Need to activate your +3 Months Free Extended Warranty?
-        </p>
-        <p className="mt-1.5">
-          Extended Warranty unlocks automatically 7 days after delivery (once the 7-day return
-          window closes). Sign in to{" "}
-          <Link to="/account/orders" className="font-semibold text-[#245FFF] underline">
-            Your Orders
-          </Link>{" "}
-          and tap <strong>Register Extended Warranty (+3M Free)</strong> on your delivered item to
-          generate your unique certificate and PDF instantly.
-        </p>
-      </section>
-    </main>
+export function ProductVerifiedTrustStrip() {
+  return (
+    <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
+      <span className="inline-flex items-center gap-1">
+        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> 7-Day Replacement
+      </span>
+      <span className="inline-flex items-center gap-1">
+        <ShieldCheck className="h-3.5 w-3.5 text-[#245FFF]" />{" "}
+        <Link to="/warranty" className="underline hover:text-[#080D19]">
+          +3M Free Extended Warranty (6M Total)
+        </Link>
+      </span>
+    </div>
   );
 }
