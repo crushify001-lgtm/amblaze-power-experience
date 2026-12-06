@@ -492,11 +492,13 @@ function UnlockedAdminConsole({
     queryFn: async () => {
       const { data, error } = await supabase
         .from("inventory_movements")
-        .select("*")
+        .select("*, products(name, slug)")
         .order("created_at", { ascending: false })
-        .limit(40);
-      if (error) return [];
-      return data ?? [];
+        .limit(50);
+      if (error) throw error;
+      return (data ?? []) as (Tables<"inventory_movements"> & {
+        products: { name: string; slug: string } | null;
+      })[];
     },
   });
 
@@ -508,8 +510,8 @@ function UnlockedAdminConsole({
         .from("newsletter_subscribers")
         .select("*")
         .order("subscribed_at", { ascending: false })
-        .limit(100);
-      if (error) return [];
+        .limit(200);
+      if (error) throw error;
       return data ?? [];
     },
   });
@@ -656,18 +658,30 @@ function UnlockedAdminConsole({
   }
 
   async function updateProductStock(product: AdminProductWithImages, nextQty: number) {
+    const prevQty = product.stock_qty ?? 0;
     const safeQty = Math.max(0, Math.round(nextQty));
+    const delta = safeQty - prevQty;
     setBusyKey(`stock-${product.id}`);
     const { data, error } = await supabase
       .from("products")
       .update({ stock_qty: safeQty })
       .eq("id", product.id)
       .select("id");
-    setBusyKey(null);
     if (error || !data?.length) {
+      setBusyKey(null);
       toast.error(error?.message ?? "Stock update blocked.");
       return;
     }
+    if (delta !== 0) {
+      const { data: userData } = await supabase.auth.getUser();
+      await supabase.from("inventory_movements").insert({
+        product_id: product.id,
+        quantity_delta: delta,
+        reason: `Admin stock update: ${product.name} (${prevQty} → ${safeQty})`,
+        performed_by: userData.user?.id ?? null,
+      });
+    }
+    setBusyKey(null);
     setStockDrafts((prev) => ({ ...prev, [product.id]: String(safeQty) }));
     toast.success(`${product.name} stock set to ${safeQty}`);
     await syncStorefront();
@@ -822,17 +836,20 @@ function UnlockedAdminConsole({
       return;
     }
     setBusyKey("create-coupon");
-    const { error } = await supabase.from("coupons").insert({
-      code,
-      discount_kind: couponKind,
-      discount_value: Math.round(value),
-      minimum_order_inr: Math.max(0, Math.round(minOrder)),
-      expires_at: couponExpiry ? new Date(`${couponExpiry}T23:59:59Z`).toISOString() : null,
-      is_active: true,
-    });
+    const { data, error } = await supabase
+      .from("coupons")
+      .insert({
+        code,
+        discount_kind: couponKind,
+        discount_value: Math.round(value),
+        minimum_order_inr: Math.max(0, Math.round(minOrder)),
+        expires_at: couponExpiry ? new Date(`${couponExpiry}T23:59:59Z`).toISOString() : null,
+        is_active: true,
+      })
+      .select("id");
     setBusyKey(null);
-    if (error) {
-      toast.error(error.message);
+    if (error || !data?.length) {
+      toast.error(error?.message ?? "Coupon creation blocked. Check admin RLS policy.");
       return;
     }
     setCouponCode("");
@@ -2110,7 +2127,7 @@ function UnlockedAdminConsole({
                       className="h-10 rounded-md border border-white/15 bg-[#060A13] px-3 text-xs text-white"
                     >
                       <option value="percentage">Percentage (%)</option>
-                      <option value="fixed_inr">Fixed (₹)</option>
+                      <option value="fixed">Fixed (₹)</option>
                     </select>
                     <Input
                       type="number"
@@ -2184,28 +2201,43 @@ function UnlockedAdminConsole({
                     <h2 className="mb-4 font-display text-lg font-bold text-white">
                       Inventory Audit Log ({movements.length})
                     </h2>
-                    <div className="space-y-2 text-xs">
-                      {movements.map((m) => (
-                        <div
-                          key={m.id}
-                          className="flex items-center justify-between rounded-xl border border-white/5 bg-[#060A13] px-3.5 py-2.5"
-                        >
-                          <div>
-                            <p className="font-semibold text-white">{m.reason}</p>
-                            <p className="text-[10px] text-slate-400">
-                              {new Date(m.created_at).toLocaleString("en-IN")}
-                            </p>
-                          </div>
-                          <span
-                            className={`font-mono font-bold ${
-                              m.quantity_delta >= 0 ? "text-emerald-400" : "text-red-400"
-                            }`}
+                    {movementsQuery.isError ? (
+                      <p className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-xs text-red-200">
+                        Could not load audit log: {movementsQuery.error.message}
+                      </p>
+                    ) : movements.length === 0 ? (
+                      <p className="rounded-xl border border-white/5 bg-[#060A13] p-6 text-center text-xs text-slate-400">
+                        No inventory movements recorded yet. Stock changes and paid orders will log here automatically.
+                      </p>
+                    ) : (
+                      <div className="space-y-2 text-xs">
+                        {movements.map((m) => (
+                          <div
+                            key={m.id}
+                            className="flex items-center justify-between gap-3 rounded-xl border border-white/5 bg-[#060A13] px-3.5 py-2.5"
                           >
-                            {m.quantity_delta >= 0 ? `+${m.quantity_delta}` : m.quantity_delta}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
+                            <div className="min-w-0">
+                              {m.products?.name && (
+                                <p className="truncate text-[11px] font-bold text-[#93B4FF]">
+                                  {m.products.name}
+                                </p>
+                              )}
+                              <p className="font-semibold text-white">{m.reason}</p>
+                              <p className="text-[10px] text-slate-400">
+                                {new Date(m.created_at).toLocaleString("en-IN")}
+                              </p>
+                            </div>
+                            <span
+                              className={`shrink-0 font-mono font-bold ${
+                                m.quantity_delta >= 0 ? "text-emerald-400" : "text-red-400"
+                              }`}
+                            >
+                              {m.quantity_delta >= 0 ? `+${m.quantity_delta}` : m.quantity_delta}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="rounded-2xl border border-white/10 bg-[#0E1626] p-5">
@@ -2217,6 +2249,7 @@ function UnlockedAdminConsole({
                         type="button"
                         size="sm"
                         variant="outline"
+                        disabled={subscribers.length === 0}
                         onClick={() => {
                           exportRowsToCsv(
                             `amblaze-leads-${new Date().toISOString().slice(0, 10)}.csv`,
@@ -2230,19 +2263,29 @@ function UnlockedAdminConsole({
                         <Download className="h-3.5 w-3.5" /> CSV
                       </Button>
                     </div>
-                    <div className="space-y-2 text-xs">
-                      {subscribers.map((s) => (
-                        <div
-                          key={s.id}
-                          className="flex items-center justify-between rounded-xl border border-white/5 bg-[#060A13] px-3.5 py-2.5"
-                        >
-                          <span className="font-medium text-white">{s.email}</span>
-                          <span className="text-[10px] text-slate-400">
-                            {new Date(s.subscribed_at).toLocaleDateString("en-IN")}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
+                    {subscribersQuery.isError ? (
+                      <p className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-xs text-red-200">
+                        Could not load newsletter subscribers: {subscribersQuery.error.message}
+                      </p>
+                    ) : subscribers.length === 0 ? (
+                      <p className="rounded-xl border border-white/5 bg-[#060A13] p-6 text-center text-xs text-slate-400">
+                        No newsletter subscribers found yet.
+                      </p>
+                    ) : (
+                      <div className="space-y-2 text-xs">
+                        {subscribers.map((s) => (
+                          <div
+                            key={s.id}
+                            className="flex items-center justify-between rounded-xl border border-white/5 bg-[#060A13] px-3.5 py-2.5"
+                          >
+                            <span className="font-medium text-white">{s.email}</span>
+                            <span className="text-[10px] text-slate-400">
+                              {new Date(s.subscribed_at).toLocaleDateString("en-IN")}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
